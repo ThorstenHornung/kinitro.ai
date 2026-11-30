@@ -165,7 +165,7 @@ describe('inbox wake (item 4.2.1-4945)', () => {
     expect(wakes(prompts)[0].text).not.toContain('old chat')
   })
 
-  // 0.27.7: the live server answers nextCursor null on every fetch (also with messages), each message carries its own cursor, and a fetch
+  // 0.27.8: the live server answers nextCursor null on every fetch (also with messages), each message carries its own cursor, and a fetch
   // without cursor starts from now. The plugin keeps the last message's cursor and starts at the bind time.
   const ticksToMs = (c: string) => Number(BigInt(c.split('|')[0]!) / 10000n - 62135596800000n)
   test('W10: nextCursor null with messages that carry cursors: the next fetch passes the last message cursor, nothing is woken twice', async ($, on) => {

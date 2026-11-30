@@ -59,7 +59,7 @@ const FETCH_MS = 60000
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.7'
+const VERSION = '0.27.8'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -119,6 +119,17 @@ const CONNECTOR_ORDER: Record<Env, string[]> = {   // which listed connector is 
 // live in files that survive the restart, refreshed from kinitro.ai in the background.
 const CACHE_FILE = `${F}-briefing.json`
 const STATE_FILE = `${F}-state.json`
+// These used to be shared by every Claude session in a folder.  Keep the old
+// constants for migration, but resolve them through at() so one session can
+// never read or overwrite another session's seat/chat state.
+const SESSION_FILES = new Set([CACHE_FILE, STATE_FILE, INBOX_FILE, OUTBOX_FILE, PROMPTS_FILE, LOG_FILE])
+export function sessionFileName(name: string, sid: string): string {
+  if (name === LOG_FILE) return name.replace(/\.log$/, `.${sid}.log`)
+  return name.replace(/\.json$/, `.${sid}.json`)
+}
+export function cacheMatchesSeat(cache: Pick<Briefing, 'agentNodeId'> | undefined, seat: string | undefined): boolean {
+  return !!cache?.agentNodeId && !!seat && cache.agentNodeId === seat
+}
 const WAIT_FIRST_MS = 6000   // with no cache at all, wait this long for the connector
 // open UI comments (0.20.0): people comment on page controls in kinitro.ai; the agent learns about the open ones at its next prompt
 const COMMENTS_LIMIT = 20
@@ -136,6 +147,7 @@ const S = {
 type Briefing = { raw: string; sections: Record<string, string>; code: string; loadedAt: string; source: string; domainCode?: string; agentCode?: string; domainRef?: string; domainName?: string; agentName?: string; layers?: string; agentNodeId?: string; domainId?: string }
 let briefing: Briefing | undefined
 let briefingError: string | undefined
+let ignoredCacheSeat = ''
 let lastLoadTry = 0
 let route = '-'
 let pending: PendingPrompt[] = []   // prompts of this turn that the person typed or another agent sent (item 3536)
@@ -252,6 +264,7 @@ function resetSessionKeyState() {
   pathMirror = undefined; signInMirror = undefined; firstDeviceSid = undefined; toolPrefix = undefined; toolSource = undefined
   headlessKnown = undefined; wakeKnown = undefined; envMirror = undefined   // 0.26.0: the host holds them per session
   seatName = undefined; keySeatId = undefined; seatProblem = undefined; seatChoices = []; lastWritten = undefined; dupState = undefined; dupToldSid = undefined; folderToldSid = undefined; refreshedPending = false
+  ignoredCacheSeat = ''
 }
 async function syncSession($: any): Promise<string> {
   let sid = ''
@@ -974,7 +987,26 @@ async function sessionHome($: any): Promise<string> {
 
 // absolute path of a local file in the session's home folder
 async function at($: any, name: string): Promise<string> {
-  return joinPath(await sessionHome($), name)
+  const sid = SESSION_FILES.has(name) ? await syncSession($) : ''
+  return joinPath(await sessionHome($), sid ? sessionFileName(name, sid) : name)
+}
+
+// Best-effort housekeeping: hosts which expose fs.list/delete let a new
+// session remove only this plugin's old session files from its home folder.
+async function cleanOldSessionFiles($: any) {
+  try {
+    const home = await sessionHome($)
+    const entries: any[] = await $.fs.list(home)
+    const cut = Date.now() - 14 * 24 * 3600 * 1000
+    const stem = F.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const logStem = F.replace(/^\./, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const own = new RegExp(`^${stem}-(?:briefing|state|inbox|outbox|prompts)\\.[^.]+\\.json$|^${logStem}\\.[^.]+\\.log$`)
+    for (const entry of entries ?? []) {
+      const path = typeof entry === 'string' ? entry : String(entry?.path ?? entry?.name ?? '')
+      const mtime = Date.parse(String(typeof entry === 'object' ? entry.mtime ?? entry.modifiedAt ?? '' : ''))
+      if (own.test(path.split(/[\\/]/).pop() ?? '') && !Number.isNaN(mtime) && mtime < cut) await $.fs.delete(path.includes('/') || path.includes('\\') ? path : joinPath(home, path))
+    }
+  } catch { /* older hosts have no directory enumeration */ }
 }
 
 async function saveRecordDomain($: any, slug: string) {
@@ -1652,6 +1684,7 @@ async function loadBriefing($: any) {
     if (!Object.keys(sections).length) throw new Error(`agent ${agent?.name ?? agentCode} has no instructions yet: no instruction-* on its agent node or its AIAgent`)
     const raw = Object.entries(sections).map(([k, v]) => `## ${k}\n${v}`).join('\n\n')
     briefing = { raw, sections, code: agentCode, loadedAt: new Date().toISOString(), source: 'kinitro.ai', domainCode, agentCode, domainRef, domainName: dom?.name, agentName: agent?.name, layers: layers.join(', '), agentNodeId: String(agentId), domainId: String(domainId) }
+    keySeatId = String(agentId)
     briefingError = undefined
     seatName = agent?.name ?? seatName
     await clearStaleNote($)   // 0.26.1: a later successful binding removes the note of an earlier failure
@@ -1687,9 +1720,36 @@ async function ensureBriefing($: any) {
 async function loadCache($: any) {
   try {
     const f = await at($, CACHE_FILE)
+    // A reload has no module mirror yet.  Ask the already-bound session for
+    // its seat before considering a disk cache; failure simply leaves cache
+    // use to the normal briefing load.
+    if (!keySeatId && await $.fs.exists(f)) {
+      try { const seat = await mcp($, 'current-seat', {}); if (seat?.agentNode?.id) keySeatId = String(seat.agentNode.id) } catch { /* connector not ready */ }
+    }
+    // A cache describes a seat, not merely a folder.  Until this session has
+    // a bound seat it is deliberately not usable.
+    if (!(await $.fs.exists(f))) {
+      const legacy = joinPath(await sessionHome($), CACHE_FILE)
+      if (!(await $.fs.exists(legacy)) || !keySeatId) return
+      const old = JSON.parse(await $.fs.read(legacy))
+      if (!cacheMatchesSeat(old, keySeatId)) {
+        const ignored = `${old?.agentNodeId ?? 'unknown'}|${keySeatId}`
+        if (ignoredCacheSeat !== ignored) { ignoredCacheSeat = ignored; await log($, `briefing cache of seat ${old?.agentNodeId ?? 'unknown'} ignored, this session is seat ${keySeatId}`) }
+        return
+      }
+      // Claim a matching pre-0.27.8 cache once.  Removing it means another
+      // session cannot subsequently migrate the shared file.
+      await $.fs.write(f, JSON.stringify(old))
+      try { await $.fs.delete(legacy) } catch { /* old hosts need no cleanup */ }
+    }
     if (!(await $.fs.exists(f))) return
     const c = JSON.parse(await $.fs.read(f))
     if (c?.raw) {
+      if (!cacheMatchesSeat(c, keySeatId)) {
+        const ignored = `${c.agentNodeId ?? 'unknown'}|${keySeatId ?? 'unknown'}`
+        if (ignoredCacheSeat !== ignored) { ignoredCacheSeat = ignored; await log($, `briefing cache of seat ${c.agentNodeId ?? 'unknown'} ignored, this session is seat ${keySeatId ?? 'unknown'}`) }
+        return
+      }
       const want = await readDomainFile($)
       if (want && c.domainRef && want !== c.domainRef) { await log($, `cache is for ${c.domainRef}, session domain is ${want}: ignored`); return }
       briefing = { ...c, sections: c.sections ?? parseSections(c.raw), source: 'cache' }
@@ -1889,7 +1949,7 @@ const msgKey = (m: { at?: unknown; from?: unknown; text: string }) => `${m.at ??
 const WAKE_MAX = 20            // one wake or context block lists at most this many messages
 const BIND_GRACE_MS = 30000    // clock skew between this machine and the server
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000'
-/** 0.27.7: a server cursor is `<.NET ticks>|<guid>`; this one starts at the given time (BigInt: ticks exceed 2^53). */
+/** 0.27.8: a server cursor is `<.NET ticks>|<guid>`; this one starts at the given time (BigInt: ticks exceed 2^53). */
 const cursorAt = (ms: number) => `${((BigInt(Math.floor(ms)) + 62135596800000n) * 10000n).toString()}|${ZERO_GUID}`
 /** True when the file was filled for another seat: cursor dropped, old messages told, bind time now. */
 function syncInboxSeat(inbox: InboxFile): boolean {
@@ -1918,7 +1978,7 @@ async function fetchInbox($: any) {
     let cursor = await withInbox(async () => {
       const inbox = await readInbox($); if (syncInboxSeat(inbox)) await writeInbox($, inbox)
       if (inbox.cursor) return inbox.cursor
-      // 0.27.7: the server returns no cursor without one ("from now"): start at the bind time of the seat
+      // 0.27.8: the server returns no cursor without one ("from now"): start at the bind time of the seat
       const t = Date.parse(String(inbox.boundAt ?? sessionRecord?.startedAt ?? ''))
       return cursorAt((Number.isFinite(t) ? t : Date.now()) - BIND_GRACE_MS)
     })
@@ -1935,7 +1995,7 @@ async function fetchInbox($: any) {
         got.push({ at: m?.at ?? m?.createdAt ?? m?.timestamp, from: m?.from ?? m?.sender ?? m?.senderType ?? m?.role, text, raw: undefined })
         inboxNew++
       }
-      // 0.27.7: the server sends nextCursor null even with messages; each message carries its own cursor
+      // 0.27.8: the server sends nextCursor null even with messages; each message carries its own cursor
       const lastCursor = [...page].reverse().map((m) => m?.cursor).find((c) => typeof c === 'string' && c)
       cursor = r?.nextCursor ?? lastCursor ?? cursor
       more = !!(r?.more || r?.hasMore)
@@ -2766,6 +2826,7 @@ let startP: Promise<void> | undefined
 async function startSession($: any, info?: { isInteractive: boolean; surface: unknown }) {
   const sid = await syncSession($)
   startedSid = sid
+  await cleanOldSessionFiles($)
   const lazy = !info
   let inert: boolean
   if (lazy && (await read($, headlessA).catch(() => false)) === true) { inert = true; headlessKnown = true }   // the host already holds the decision of this session (a restarted module): nothing is decided or written again
