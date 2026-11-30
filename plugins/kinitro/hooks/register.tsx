@@ -20,7 +20,7 @@ const TODO_MAX_ITEM_CHARS = 400    // a todo text longer than this is named in t
 const MEMORY_START_BUDGET = 3500   // the start block stays within this many characters (the todos are always in it in full)
 const MEMORY_NOTE_LINE_CHARS = 240 // each note line of the start block is cut to this, with the visible mark " [...]"
 const MEMORY_RETRY_PROMPTS = 5     // a failed memory read is tried again at the following prompts, at most this many times
-const RULE_LINE_MAX = 300          // the "Every turn" section is cut to this at every other prompt
+const RULE_LINE_MAX = 6000         // 0.27.8: the "Every turn" section goes in whole; only a block longer than this is cut, at a line end, and says so (was 300, which cut sentences)
 const TODO_DELTA_MAX_CHARS = 1200  // the todo delta of one prompt; more gives the read hint
 const REVIEW_PROMPT_DAYS = 7       // the review line comes at most this often per working folder
 
@@ -2444,7 +2444,10 @@ export function todoDeltaBlock(d: { added: TodoItem[]; changed: TodoItem[]; clos
 // pure: the "Every turn" section as the one rule line of every other prompt: at most RULE_LINE_MAX characters; cutFrom is the original length of a cut one
 export function ruleLine(text: string): { text: string; cutFrom?: number } {
   const t = String(text ?? '').trim()
-  return t.length > RULE_LINE_MAX ? { text: t.slice(0, RULE_LINE_MAX), cutFrom: t.length } : { text: t }
+  if (t.length <= RULE_LINE_MAX) return { text: t }
+  const nl = t.lastIndexOf('\n', RULE_LINE_MAX)
+  const kept = t.slice(0, nl > 0 ? nl : RULE_LINE_MAX).trimEnd()   // cut at a line end; a block with no line end is cut at the cap
+  return { text: `${kept}\n(every-turn block shortened: ${kept.length} of ${t.length} characters; ask get-briefing)`, cutFrom: t.length }
 }
 
 // one call with a deadline (the pattern of checkUiComments): rejects with "timeout" when the call does not answer in time
@@ -3400,7 +3403,7 @@ export const register: Register = (on, opts) => {
       if (sec(S.turn)) {
         const rl = ruleLine(sec(S.turn))
         blocks.push(`${tag}${S.turn}:\n${rl.text}`); injected.push(S.turn)
-        if (rl.cutFrom && rl.cutFrom !== ruleCut) await log($, `rule line cut from ${rl.cutFrom} to ${RULE_LINE_MAX} characters`)
+        if (rl.cutFrom && rl.cutFrom !== ruleCut) await log($, `rule line cut from ${rl.cutFrom} to ${rl.text.length} characters`)
         ruleCut = rl.cutFrom ?? 0
       }
       if (compactedPending || testArmed) { add('after', S.after, testArmed ? 'Test' : 'after compaction'); compactedPending = false }
