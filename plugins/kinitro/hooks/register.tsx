@@ -1949,7 +1949,7 @@ const msgKey = (m: { at?: unknown; from?: unknown; text: string }) => `${m.at ??
 const WAKE_MAX = 20            // one wake or context block lists at most this many messages
 const BIND_GRACE_MS = 30000    // clock skew between this machine and the server
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000'
-/** 0.27.8: a server cursor is `<.NET ticks>|<guid>`; this one starts at the given time (BigInt: ticks exceed 2^53). */
+/** 0.27.7: a server cursor is `<.NET ticks>|<guid>`; this one starts at the given time (BigInt: ticks exceed 2^53). */
 const cursorAt = (ms: number) => `${((BigInt(Math.floor(ms)) + 62135596800000n) * 10000n).toString()}|${ZERO_GUID}`
 /** True when the file was filled for another seat: cursor dropped, old messages told, bind time now. */
 function syncInboxSeat(inbox: InboxFile): boolean {
@@ -1978,7 +1978,7 @@ async function fetchInbox($: any) {
     let cursor = await withInbox(async () => {
       const inbox = await readInbox($); if (syncInboxSeat(inbox)) await writeInbox($, inbox)
       if (inbox.cursor) return inbox.cursor
-      // 0.27.8: the server returns no cursor without one ("from now"): start at the bind time of the seat
+      // 0.27.7: the server returns no cursor without one ("from now"): start at the bind time of the seat
       const t = Date.parse(String(inbox.boundAt ?? sessionRecord?.startedAt ?? ''))
       return cursorAt((Number.isFinite(t) ? t : Date.now()) - BIND_GRACE_MS)
     })
@@ -1995,7 +1995,7 @@ async function fetchInbox($: any) {
         got.push({ at: m?.at ?? m?.createdAt ?? m?.timestamp, from: m?.from ?? m?.sender ?? m?.senderType ?? m?.role, text, raw: undefined })
         inboxNew++
       }
-      // 0.27.8: the server sends nextCursor null even with messages; each message carries its own cursor
+      // 0.27.7: the server sends nextCursor null even with messages; each message carries its own cursor
       const lastCursor = [...page].reverse().map((m) => m?.cursor).find((c) => typeof c === 'string' && c)
       cursor = r?.nextCursor ?? lastCursor ?? cursor
       more = !!(r?.more || r?.hasMore)
