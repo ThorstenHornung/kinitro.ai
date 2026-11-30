@@ -1,7 +1,7 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { classifyOrigin, planTurn } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 const PERSON = ['composer', 'bridge', 'slack-ping', 'sdk']
 const AGENT = ['peer', 'peer-send-message', 'coordinator', 'projects-relay', 'observer']
@@ -124,7 +124,7 @@ describe('prompt.submit raised through the engine (rule P3, P4, P5)', () => {
     await probe($, 'reload')
     await submit($, 'SECRETWORDS-123', { kind: 'composer' })
     await $.turn.complete({ ...done, turnId: 'e5', answer: 'ans5' } as any)
-    const log = w.files.get('/w/b/kinitro-ai.log') ?? ''
+    const log = w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
     expect(log).toContain('origin=composer class=person')
     expect(log.includes('SECRETWORDS-123')).toBe(false)
   })

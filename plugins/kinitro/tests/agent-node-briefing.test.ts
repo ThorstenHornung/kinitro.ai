@@ -1,7 +1,7 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
 import { composeSections, instructionSet, noAgentNodeText } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // 0.23.5/0.23.6 (PO 16.10.2026): the bind loads only the agent node's instruction set from get-briefing `instructions`
 // (composed server-side: AIAgent first, then the agent node; persona: the node's replaces the AIAgent's), injected as given.
@@ -20,14 +20,14 @@ test('the agent node persona binds', async ($, on) => {
   await probe($, 'reload')
   expect(cacheOf(w)).toContain('NODE-PERSONA')
   expect(w.sent.some((s) => s.verb === 'list-edges')).toBe(false)
-  expect(w.files.get('/w/b/kinitro-ai.log') ?? '').toContain('instruction-persona (node)')
+  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').toContain('instruction-persona (node)')
 })
 
 test('an AIAgent-only persona binds', async ($, on) => {
   const w = mk(on, { 'get-briefing': gb([{ type: 'instruction-persona', source: 'aiagent', text: 'AI-PERSONA' }]) })
   await probe($, 'reload')
   expect(cacheOf(w)).toContain('AI-PERSONA')
-  expect(w.files.get('/w/b/kinitro-ai.log') ?? '').toContain('instruction-persona (aiagent)')
+  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').toContain('instruction-persona (aiagent)')
 })
 
 test('a type missing on both tiers is left out; the bind holds when another part has text', async ($, on) => {
@@ -61,7 +61,7 @@ test('each type is injected as given; an instruction-agent101 entry is ignored',
 test('a domain without an agent node is refused with a plain message', async ($, on) => {
   const w = mk(on, { 'list-domains': () => ({ result: JSON.stringify({ domains: [{ id: 'dom-beta', slug: 'beta', approved: true }] }) }) })
   await probe($, 'reload')
-  const log = w.files.get('/w/b/kinitro-ai.log') ?? ''
+  const log = w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
   expect(log).toContain(noAgentNodeText('beta'))
   expect(noAgentNodeText('beta')).toContain('has no agent node; add one')
   expect(w.sent.some((s) => s.verb === 'get-briefing')).toBe(false)
@@ -70,7 +70,7 @@ test('a domain without an agent node is refused with a plain message', async ($,
 test('no message names general-procedures, also when nothing is found', async ($, on) => {
   const w = mk(on, { 'get-briefing': gb([none('instruction-persona')]) })
   const st = await probe($, 'reload') + (await probe($, 'status'))
-  const log = w.files.get('/w/b/kinitro-ai.log') ?? ''
+  const log = w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
   expect(log).toContain('has no instructions yet')
   expect(log + st).not.toContain('general-procedures')
   expect(w.sent.some((s) => s.verb === 'list-edges')).toBe(false)
@@ -81,5 +81,5 @@ test('an API without the instruction set: the fallback that read the agent node 
   await probe($, 'reload')
   expect(w.sent.some((s) => s.verb === 'load-node-content')).toBe(false)
   expect(w.sent.some((s) => 'nodeCode' in s.args)).toBe(false)
-  expect(w.files.get('/w/b/kinitro-ai.log') ?? '').toContain('has no instructions yet')
+  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').toContain('has no instructions yet')
 })

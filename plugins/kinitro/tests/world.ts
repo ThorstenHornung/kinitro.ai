@@ -71,3 +71,7 @@ export async function probe($: any, action: string, extra: Record<string, unknow
   const r: any = await $.tool.call({ tool: `mcp__${VARIANT.name}__probe`, action, ...extra })   // review F3: the build's own probe
   return String(r.text ?? r.result)
 }
+
+// 0.27.8: the plugin's session files carry the session id in their name (.kinitro-ai-state.json -> .kinitro-ai-state.<sid>.json,
+// kinitro-ai.log -> kinitro-ai.<sid>.log). `sf` maps the old shared path to the name of that session; the domain file stays shared.
+export const sf = (path: string, sid: string): string => path.replace(/(\.kinitro-ai-(?:briefing|state|inbox|outbox|prompts))\.json$/, `$1.${sid}.json`).replace(/(kinitro-ai)\.log$/, `$1.${sid}.log`)

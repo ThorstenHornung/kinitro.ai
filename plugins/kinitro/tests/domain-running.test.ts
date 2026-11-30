@@ -1,6 +1,6 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // one module for the whole file: a running session (no restart)
 test('a new session in folder B gets B; a later cwd change to a folder with default C keeps B', async ($, on) => {
@@ -17,5 +17,5 @@ test('a new session in folder B gets B; a later cwd change to a folder with defa
   expect(st).not.toContain('domain: gamma')
   expect(w.calls.filter((c) => c.endsWith('@gamma'))).toEqual([])
   expect([...w.files.keys()].filter((f) => f.startsWith('/w/c/') && f !== '/w/c/.kinitro-ai-domain')).toEqual([])   // no files in the new folder
-  expect(w.files.get('/w/b/kinitro-ai.log')).toMatch(/working folder changed to \/w\/c \(folder default gamma\); the session keeps beta/)
+  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid))).toMatch(/working folder changed to \/w\/c \(folder default gamma\); the session keeps beta/)
 })

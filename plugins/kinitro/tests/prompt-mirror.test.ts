@@ -1,12 +1,12 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // Item 4.2.1-4075: the prompts a person types reach the agent's kinitro.ai chat once, before the answer of their turn; a prompt that
 // came from the kinitro.ai chat is not mirrored again; schedules, loops, wake-ups, task notifications and system reminders are not
 // mirrored; with mirroring off nothing is.
 const done = { reason: 'answer', durationMs: 1, isAborted: false } as const
-const PROMPTS = '/w/b/.kinitro-ai-prompts.json'
+const PROMPTS = sf('/w/b/.kinitro-ai-prompts.json', 'S9')
 const mk = (on: any, files: Array<[string, string]> = [], inbox: Array<Record<string, unknown>> = [], atClose?: ($: any, e: any) => Promise<void>) => {
   on('turn.complete', async ($: any, e: any) => { await atClose?.($, e); return { text: '' } })
   on('prompt.submit', async (_$: any, e: any) => ({ text: e.text }))
@@ -186,6 +186,6 @@ describe('criterion 4: mirroring off mirrors nothing', () => {
     await complete($, 'o1')
     expect(mirrorCalls(w)).toEqual([])
     expect(w.files.get(PROMPTS) ?? '').not.toContain('private words')
-    expect(w.files.get('/w/b/.kinitro-ai-outbox.json') ?? '[]').not.toContain('o1')
+    expect(w.files.get(sf('/w/b/.kinitro-ai-outbox.json', w.sid)) ?? '[]').not.toContain('o1')
   })
 })

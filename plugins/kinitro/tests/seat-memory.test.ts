@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { memoryStartBlock, rankNotes, ruleLine } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // 0.27.0 (item 4.2.1-4316, D-MEMPUSH): one memory for every attached session. The kinitro memory comes ONCE per context (start, compaction, domain choice) as one block
 // ranked by the open work; every other prompt carries the rule line and the todo changes only; a failed read is tried again; the plugin names no node by code (R11).
@@ -122,7 +122,7 @@ describe('K2 the other prompts: the rule line and nothing else', () => {
     expect(seen[1]).toContain(`Every turn:\n${'R'.repeat(300)}`)
     expect(seen[1]).not.toContain('R'.repeat(301))
     expect(seen[0]).toContain(`Every turn:\n${'R'.repeat(300)}`)
-    const cuts = (w.files.get('/w/b/kinitro-ai.log') ?? '').split('\n').filter((l) => l.includes('rule line cut from 600'))
+    const cuts = (w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').split('\n').filter((l) => l.includes('rule line cut from 600'))
     expect(cuts).toHaveLength(1)
   })
   test('the rule line function: at most 300 characters, the original length of a cut one', () => {
@@ -171,7 +171,7 @@ describe('K3 the todo delta', () => {
     await submit($, turns, 1)
     expect(seen[1]).not.toContain('Your kinitro memory')
     // the other session writes the shared state file with its own keys; a refill of this session drops them
-    w.files.set('/w/b/.kinitro-ai-state.json', JSON.stringify({ memorySid: 'OTHER', todoSeen: { '1': 'x' } }))
+    w.files.set(sf('/w/b/.kinitro-ai-state.json', w.sid), JSON.stringify({ memorySid: 'OTHER', todoSeen: { '1': 'x' } }))
     await ($ as any).session.start({ isInteractive: true, surface: 'terminal', cwd: '/w/b' }).catch(() => undefined)
     await submit($, turns, 2)
     expect(seen[2]).toContain('Your kinitro memory')
@@ -299,7 +299,7 @@ describe('K7 the weekly review line', () => {
     await compact($)
     await submit($, turns, 3)
     expect(seen[2]).toContain(REVIEW)
-    expect(JSON.parse(w.files.get('/w/b/.kinitro-ai-state.json')!).reviewPromptAt).toBeGreaterThan(NOW)
+    expect(JSON.parse(w.files.get(sf('/w/b/.kinitro-ai-state.json', w.sid))!).reviewPromptAt).toBeGreaterThan(NOW)
   })
   test('control: a line with [review: next sprint] (not a date) is never due', async ($, on) => {
     const { seen } = mk(on, { todo: () => body([{ text: 'x' }]), notes: () => noteLine(10, 1, 'Open question — evidence: e', ' [type: lesson] [review: next sprint]') })
@@ -373,7 +373,7 @@ describe('K10 node references without codes (R11)', () => {
     const reads = memoryCalls(w)
     expect(reads.length).toBeGreaterThan(0)
     for (const c of reads) expect(Object.keys(c.args).filter((k) => k !== 'contentTypeCode' && k !== 'domainRef' && k !== 'tool_use_id')).toEqual([])   // no node named at all
-    const log = w.files.get('/w/b/kinitro-ai.log') ?? ''
+    const log = w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
     expect(log).not.toContain('graph_code_retired')
     expect(log).not.toContain('briefing FAILED')
   })

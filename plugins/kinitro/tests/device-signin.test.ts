@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { plainReason, plainCode, bandModel, chooseSignInPath, staleOauthPath, deviceLabel, emailMask, isSixDigits, resolveKinitroTools, secondConnections, signInContextBlock, signInResult } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // Item 4.2.1-3910 (F4): when the browser is not on the same machine (SSH, a cloud session, or the setting), the plugin signs
 // the Claude session in through the device server /mcp/device by itself: sign-in with the person's email, the pending key
@@ -156,7 +156,7 @@ describe('device sign-in (criteria 1-9)', () => {
     await start($)
     const st = await probe($, 'status')
     expect(st).toContain('sign-in path: device (SSH_CONNECTION)')
-    const log = w.files.get('/w/b/kinitro-ai.log') ?? ''
+    const log = w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
     expect(log).toMatch(/sign-in path device \(SSH_CONNECTION\)/)
     expect(log).not.toContain('10.9.8.7')
   })
@@ -415,7 +415,7 @@ describe('device sign-in (criteria 1-9)', () => {
     srv.keys[srv.minted[0]!] = 'ready'
     await submit($, 'approved now')
     await complete($, 't3', 'Bound.')
-    const outbox = w.files.get('/w/b/.kinitro-ai-outbox.json') ?? ''
+    const outbox = w.files.get(sf('/w/b/.kinitro-ai-outbox.json', w.sid)) ?? ''
     expect(outbox).not.toContain('482913')
     expect(JSON.stringify(srv.mirrored)).not.toContain('482913')
     expect(JSON.stringify(srv.mirrored)).toContain('approved now')

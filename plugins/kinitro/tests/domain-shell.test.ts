@@ -1,6 +1,6 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // 0.22.0: the domain view opens the shell of the domain (open-page target 'shell'); a server that does not know the
 // target answers page_link_bad_target and the plugin asks once more without a target.
@@ -42,7 +42,7 @@ test('a server that does not know the shell target is asked once more without a 
   expect(openPages(w).map((c) => c.args.target)).toEqual(['shell', 'shell', undefined])
   expect(view).toContain('https://methos.example/page/node')
   expect(view).not.toContain('PAGEPAYLOAD')
-  expect(w.files.get('/w/b/kinitro-ai.log')).toMatch(/target shell not known by the server; asking again without a target/)
+  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid))).toMatch(/target shell not known by the server; asking again without a target/)
 })
 
 test('the retry happens once: a second page_link_bad_target ends in a failure answer', async ($, on) => {

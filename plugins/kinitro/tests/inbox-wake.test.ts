@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 import { wakeText } from '../hooks/register'
 
 // Item 4.2.1-4945 (PO 26.11.2026): a message that arrives in the agent's kinitro.ai chat while the Claude Code session is idle starts
@@ -69,7 +69,7 @@ describe('inbox wake (item 4.2.1-4945)', () => {
 
   // 0.27.5: the wake hands over only what arrived after the current seat was bound; an old backlog never starts a turn
   const OLD = [1, 2, 3].map((i) => ({ at: `2026-11-2${3 + (i % 2)}T1${i}:00:00Z`, from: 'Manager', text: `old chat ${i}` }))
-  const logOf = (w: any) => String(w.files.get('/w/b/kinitro-ai.log') ?? '')
+  const logOf = (w: any) => String(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '')
   const skipLines = (w: any) => logOf(w).split('\n').filter((l) => l.includes('old message(s) skipped'))
 
   test('W4: a rebind to another seat with a backlog of old messages gives no wake and one log line', async ($, on) => {
@@ -150,7 +150,7 @@ describe('inbox wake (item 4.2.1-4945)', () => {
     const msgs: Array<Record<string, unknown>> = [...OLD]
     const { w, prompts } = mk(on, msgs, true)
     w.files.set('/u/.kinitro-ai/sessions/S9.json', JSON.stringify({ sessionId: 'S9', home: '/w/b', domain: 'beta', startedAt: '2026-11-22T09:00:00Z' }))
-    w.files.set('/w/b/.kinitro-ai-inbox.json', JSON.stringify({ cursor: 'c0', messages: OLD.map((m) => ({ ...m })) }))   // written by 0.27.4: no seat, nothing told
+    w.files.set(sf('/w/b/.kinitro-ai-inbox.json', w.sid), JSON.stringify({ cursor: 'c0', messages: OLD.map((m) => ({ ...m })) }))   // written by 0.27.4: no seat, nothing told
     await start($)
     await clock.advance(61_000)
     await clock.advance(61_000)
@@ -210,12 +210,12 @@ describe('inbox wake (item 4.2.1-4945)', () => {
         return { result: JSON.stringify({ status: 'ok', messages: [], nextCursor: null }) }
       },
     }
-    w.files.set('/w/b/.kinitro-ai-inbox.json', JSON.stringify({ messages: [] }))
+    w.files.set(sf('/w/b/.kinitro-ai-inbox.json', w.sid), JSON.stringify({ messages: [] }))
     await start($)
     await clock.advance(61_000)
     expect(calls.length).toBeGreaterThan(0)
     expect(calls[0]).toMatch(/^d+|00000000-0000-0000-0000-000000000000$/)
-    const boundAt = Date.parse(JSON.parse(String(w.files.get('/w/b/.kinitro-ai-inbox.json'))).boundAt)
+    const boundAt = Date.parse(JSON.parse(String(w.files.get(sf('/w/b/.kinitro-ai-inbox.json', w.sid)))).boundAt)
     expect(Number.isFinite(boundAt)).toBe(true)
     expect(ticksToMs(calls[0]!)).toBe(boundAt - 30000)
     expect(calls[1] ?? calls[0]).toBeDefined()

@@ -1,7 +1,7 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
 import { readableLink } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // 0.23.3 (PO 16.10.2026): a new session and a domain switch OFFER the domain view in the built-in browser with a readable
 // link (no ?link= payload); nothing opens until the user says yes.
@@ -32,7 +32,7 @@ test('the first prompt of a new session offers the domain view with the readable
   expect(ctx).toContain('Offer the user once')
   expect(ctx).toContain('https://methos.example/?domain=beta')
   expect(ctx).not.toContain('SHELLPAYLOAD')
-  expect(w.files.get('/w/b/kinitro-ai.log') ?? '').not.toMatch(/pane opened|pane not opened/)
+  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').not.toMatch(/pane opened|pane not opened/)
 })
 
 test('a later prompt carries no offer', async ($, on) => {
@@ -48,5 +48,5 @@ test('a domain switch returns the readable link for the offer and opens no pane'
   const r = await probe($, 'set-domain', { domain: 'beta' })
   expect(r).toContain('https://methos.example/?domain=beta')
   expect(r).not.toContain('SHELLPAYLOAD')
-  expect(w.files.get('/w/b/kinitro-ai.log') ?? '').not.toMatch(/pane opened|pane not opened/)
+  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').not.toMatch(/pane opened|pane not opened/)
 })

@@ -2,7 +2,7 @@ import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { activeIn, AUTH_HINT, devicePrefixFor, resolveKinitroTools, secondConnections } from '../hooks/register'
 import { VARIANT } from '../hooks/variant'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // Build variant (PO 21.10.2026): one source, two plugins. The source carries the Production values; the Test build
 // (kinitro-ai-test) is written by the packager. These tests pin the Production names and the activation rule.
@@ -36,7 +36,7 @@ describe('build variant', () => {
     await $.prompt.submit({ text: 'a', origin: { kind: 'composer' } } as any)
     expect(seen[0]).toMatch(/^\[kinitro 0.27.8\] .*context /)   // 0.26.0 (P5): Prod shows no environment; Test shows [kinitro TEST 0.26.3]
     expect(w.files.has('/u/.kinitro-ai/sessions/SV.json')).toBe(true)
-    expect(w.files.has('/w/b/kinitro-ai.log')).toBe(true)
+    expect(w.files.has(sf('/w/b/kinitro-ai.log', w.sid))).toBe(true)
   })
   // Item 4.2.1-3910 (Architect ruling Q4, 25.10.2026): each build's device prefix matches only its own device server; the
   // Production device URL is pinned in tests/publisher.test.mjs (the kit loads no JSON import); the Test build's URL is

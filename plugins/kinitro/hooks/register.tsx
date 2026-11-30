@@ -269,6 +269,7 @@ function resetSessionKeyState() {
 async function syncSession($: any): Promise<string> {
   let sid = ''
   try { sid = String(await $.session.id()) } catch { /* no session id */ }
+  if (stateSid && sid !== stateSid) logLines.length = 0   // 0.27.8: the log buffer of one session never flows into the log file of another
   if (stateSid !== undefined && sid !== stateSid) resetSessionKeyState()
   stateSid = sid
   return sid
@@ -991,6 +992,13 @@ async function at($: any, name: string): Promise<string> {
   return joinPath(await sessionHome($), sid ? sessionFileName(name, sid) : name)
 }
 
+// 0.27.8: a session file is written only once the session id is known; before that at() would answer the old shared name, which
+// seats sharing a folder would overwrite. The write is skipped (the module keeps the data; the log buffer is flushed by the next write).
+async function writeSession($: any, name: string, text: string): Promise<void> {
+  if (!(await syncSession($))) return
+  await $.fs.write(await at($, name), text)
+}
+
 // Best-effort housekeeping: hosts which expose fs.list/delete let a new
 // session remove only this plugin's old session files from its home folder.
 async function cleanOldSessionFiles($: any) {
@@ -1042,7 +1050,7 @@ async function noteCwd($: any) {
 // ---- helpers: top level, because the engine only lets $ flow into these ----
 async function log($: any, line: string) {
   logLines.push(`${new Date().toISOString()} ${scrubKey(line)}`)   // fix round L2: no key in the log, whatever the line carries
-  try { await $.fs.write(await at($, LOG_FILE), logLines.join('\n') + '\n') } catch { /* ignore */ }
+  try { await writeSession($, LOG_FILE, logLines.join('\n') + '\n') } catch { /* ignore */ }
 }
 
 // kinitro.ai call through the engine's tool path (same route as the model's own
@@ -1689,7 +1697,7 @@ async function loadBriefing($: any) {
     seatName = agent?.name ?? seatName
     await clearStaleNote($)   // 0.26.1: a later successful binding removes the note of an earlier failure
     try { await update($, currentA, () => domainRef ?? '') } catch { /* ignore */ }
-    try { await $.fs.write(await at($, CACHE_FILE), JSON.stringify(briefing)) } catch { /* ignore */ }
+    try { await writeSession($, CACHE_FILE, JSON.stringify(briefing)) } catch { /* ignore */ }
     await noteInboxSeat($)
     await log($, `briefing loaded for domain ${domainCode} / agent ${agentCode} via ${route}: ${raw.length} chars, layers ${briefing.layers}`)
   } catch (err: any) {
@@ -1717,13 +1725,15 @@ async function ensureBriefing($: any) {
   if (!briefing && !needsDomain && Date.now() - lastLoadTry > RETRY_MS && !(await heldApproval($))) await loadBriefing($)
 }
 
-async function loadCache($: any) {
+// `ask`: may the seat be asked of the server (current-seat)? Not during the start: the plugin's own tool.call hook waits for the start to end
+// (ensureStarted), so a call from inside the start would wait on itself. At the start the cache is used only when the seat is already known.
+async function loadCache($: any, ask = true) {
   try {
     const f = await at($, CACHE_FILE)
     // A reload has no module mirror yet.  Ask the already-bound session for
     // its seat before considering a disk cache; failure simply leaves cache
     // use to the normal briefing load.
-    if (!keySeatId && await $.fs.exists(f)) {
+    if (ask && !keySeatId && ((await $.fs.exists(f)) || (await $.fs.exists(joinPath(await sessionHome($), CACHE_FILE))))) {   // the legacy shared cache counts too: the migration needs the seat
       try { const seat = await mcp($, 'current-seat', {}); if (seat?.agentNode?.id) keySeatId = String(seat.agentNode.id) } catch { /* connector not ready */ }
     }
     // A cache describes a seat, not merely a folder.  Until this session has
@@ -1740,11 +1750,13 @@ async function loadCache($: any) {
       // Claim a matching pre-0.27.8 cache once.  Removing it means another
       // session cannot subsequently migrate the shared file.
       await $.fs.write(f, JSON.stringify(old))
-      try { await $.fs.delete(legacy) } catch { /* old hosts need no cleanup */ }
+      await log($, `briefing cache of seat ${keySeatId} migrated from the shared file`)
+      try { await $.fs.delete(legacy) } catch { try { await $.fs.write(legacy, '{}') } catch { /* ignore */ } }   // the host has no delete: an empty shared cache cannot be claimed again
     }
     if (!(await $.fs.exists(f))) return
     const c = JSON.parse(await $.fs.read(f))
     if (c?.raw) {
+      if (!ask && !keySeatId) return   // the start does not know the seat: the cache waits for the first prompt, nothing is judged yet
       if (!cacheMatchesSeat(c, keySeatId)) {
         const ignored = `${c.agentNodeId ?? 'unknown'}|${keySeatId ?? 'unknown'}`
         if (ignoredCacheSeat !== ignored) { ignoredCacheSeat = ignored; await log($, `briefing cache of seat ${c.agentNodeId ?? 'unknown'} ignored, this session is seat ${keySeatId ?? 'unknown'}`) }
@@ -1786,7 +1798,7 @@ async function readState($: any) {
 
 async function writeState($: any) {
   try {
-    await $.fs.write(await at($, STATE_FILE), JSON.stringify({ testArmed, warnedAt, compactedPending, compactSid, compactions, contextRenders, commentKey, commentInjectedAt, commentSid, memorySid, todoSeen, ruleCut, memoryPending, memoryTries, reviewPromptAt, mirror: mirrorOff ? 'off' : 'on', updateCheckedAt, updateLatest }))
+    await writeSession($, STATE_FILE, JSON.stringify({ testArmed, warnedAt, compactedPending, compactSid, compactions, contextRenders, commentKey, commentInjectedAt, commentSid, memorySid, todoSeen, ruleCut, memoryPending, memoryTries, reviewPromptAt, mirror: mirrorOff ? 'off' : 'on', updateCheckedAt, updateLatest }))
   } catch { /* ignore */ }
 }
 
@@ -1811,9 +1823,9 @@ async function setMirror($: any, enable: boolean) {
     const box = await readJson<OutEntry[]>($, OUTBOX_FILE, [])
     let skipped = 0
     for (const o of box) if (!o.sent) { o.sent = true; o.result = 'skipped: mirroring was off'; skipped++ }
-    if (skipped) await $.fs.write(await at($, OUTBOX_FILE), JSON.stringify(box))
+    if (skipped) await writeSession($, OUTBOX_FILE, JSON.stringify(box))
     const inbox = await readJson<{ cursor?: string; messages: unknown[] }>($, INBOX_FILE, { messages: [] })
-    if (inbox.cursor) { delete inbox.cursor; await $.fs.write(await at($, INBOX_FILE), JSON.stringify(inbox)) }
+    if (inbox.cursor) { delete inbox.cursor; await writeSession($, INBOX_FILE, JSON.stringify(inbox)) }
     await log($, `chat mirroring on (${skipped} unsent turns skipped, inbox cursor reset)`)
   } else await log($, `chat mirroring ${enable ? 'on' : 'off'}`)
 }
@@ -1919,7 +1931,7 @@ async function flushOutbox($: any) {
       } catch (err: any) { lastMirrorError = String(err?.message ?? err).slice(0, 300); await log($, `mirror append failed: ${lastMirrorError}`); break }
     }
     if (box.length > BOX_MAX) { const keep = box.filter((o) => !o.sent).concat(box.filter((o) => o.sent).slice(-BOX_MAX)); box.splice(0, box.length, ...keep.slice(-BOX_MAX)); changed = true }
-    if (changed) await $.fs.write(await at($, OUTBOX_FILE), JSON.stringify(box))
+    if (changed) await writeSession($, OUTBOX_FILE, JSON.stringify(box))
   } finally { flushing = false }
 }
 
@@ -1931,7 +1943,7 @@ async function queueTurn($: any, planned: { turnId: string; prompt: string; prom
   for (const p of planned) {
     if (!box.some((o) => o.sessionId === sid && o.turnId === p.turnId)) box.push({ sessionId: sid, turnId: p.turnId, prompt: cut(p.prompt), ...(p.promptFrom ? { promptFrom: p.promptFrom } : {}), answer: cut(p.answer), eventTs: new Date().toISOString(), domainRef })
   }
-  await $.fs.write(await at($, OUTBOX_FILE), JSON.stringify(box.slice(-BOX_MAX)))
+  await writeSession($, OUTBOX_FILE, JSON.stringify(box.slice(-BOX_MAX)))
   await flushOutbox($)
 }
 
@@ -1943,7 +1955,7 @@ type InboxFile = { cursor?: string; seat?: string; boundAt?: string; messages: (
 let inboxLock: Promise<unknown> = Promise.resolve()
 function withInbox<T>(fn: () => Promise<T>): Promise<T> { const r = inboxLock.then(fn, fn); inboxLock = r.catch(() => undefined); return r }
 const readInbox = ($: any) => readJson<InboxFile>($, INBOX_FILE, { messages: [] })
-async function writeInbox($: any, inbox: InboxFile) { await $.fs.write(await at($, INBOX_FILE), JSON.stringify(inbox)) }
+async function writeInbox($: any, inbox: InboxFile) { await writeSession($, INBOX_FILE, JSON.stringify(inbox)) }
 const inboxSeatKey = () => `${briefing?.domainId ?? domainRef ?? ''}|${briefing?.agentNodeId ?? keySeatId ?? ''}`
 const msgKey = (m: { at?: unknown; from?: unknown; text: string }) => `${m.at ?? ''}|${m.from ?? ''}|${m.text}`
 const WAKE_MAX = 20            // one wake or context block lists at most this many messages
@@ -2087,8 +2099,8 @@ async function loadPending($: any) {
 }
 async function savePending($: any) {
   try {
-    if (pending.length === 0 && !autoTurn) { if (await $.fs.exists(await at($, PROMPTS_FILE))) await $.fs.write(await at($, PROMPTS_FILE), JSON.stringify({ sid: '', prompts: [], auto: false })); return }
-    await $.fs.write(await at($, PROMPTS_FILE), JSON.stringify({ sid: await sessionIdOf($), prompts: pending, auto: autoTurn } as PromptState))
+    if (pending.length === 0 && !autoTurn) { if (await $.fs.exists(await at($, PROMPTS_FILE))) await writeSession($, PROMPTS_FILE, JSON.stringify({ sid: '', prompts: [], auto: false })); return }
+    await writeSession($, PROMPTS_FILE, JSON.stringify({ sid: await sessionIdOf($), prompts: pending, auto: autoTurn } as PromptState))
   } catch { /* ignore */ }
 }
 
@@ -2801,7 +2813,7 @@ async function activateSession($: any, full: boolean) {
   const sid = await syncSession($)
   await pathState($)   // 0.25.0 (R1): the sign-in path of this Claude session, decided once and logged
   await readState($)
-  await loadCache($)
+  await loadCache($, false)
   if (!full) return
   timersSid = sid
   $.clock.every(FETCH_MS, () => { flushOutbox($).then(() => fetchInbox($)).then(() => wakeOnInbox($)) })
@@ -2826,7 +2838,6 @@ let startP: Promise<void> | undefined
 async function startSession($: any, info?: { isInteractive: boolean; surface: unknown }) {
   const sid = await syncSession($)
   startedSid = sid
-  await cleanOldSessionFiles($)
   const lazy = !info
   let inert: boolean
   if (lazy && (await read($, headlessA).catch(() => false)) === true) { inert = true; headlessKnown = true }   // the host already holds the decision of this session (a restarted module): nothing is decided or written again
@@ -2848,6 +2859,7 @@ async function startSession($: any, info?: { isInteractive: boolean; surface: un
   }
   if (inert && (await wakeMode($)) !== 'on') { await registerWake($); return }   // P2: the one tool of an inert session
   await registerProbe($)
+  await cleanOldSessionFiles($)   // 0.27.8: only an active session touches the folder; a headless one writes nothing (the session record included)
   await activateSession($, !lazy)
 }
 async function ensureStarted($: any) {
@@ -2920,7 +2932,7 @@ async function switchEnv($: any, env: Env): Promise<string> {
     try { await update($, currentA, () => null); await update($, chooserA, () => true); await update($, approvedA, () => []); await update($, boundA, () => null); await update($, bandNoteA, () => null); await update($, contextKeyA, () => '') } catch { /* ignore */ }
     await sessionHome($)
     if (recordPath && sessionRecord) { sessionRecord = { ...sessionRecord, domain: null, updatedAt: new Date().toISOString() }; try { await $.fs.write(recordPath, JSON.stringify(sessionRecord)) } catch { /* ignore */ } }
-    try { await $.fs.write(await at($, CACHE_FILE), '{}') } catch { /* ignore */ }   // the briefing cache of the other environment
+    try { await writeSession($, CACHE_FILE, '{}') } catch { /* ignore */ }   // the briefing cache of the other environment
     try { $.ui.invalidate('tool.describe') } catch { /* ignore */ }
     await log($, `environment switched to ${envName(env)}: key, binding and approval dropped`)
   }
