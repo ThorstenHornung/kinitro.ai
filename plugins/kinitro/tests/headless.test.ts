@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld } from './world'
+import { makeWorld, sf } from './world'
 import { headlessDecision } from '../hooks/register'
 
 // Item 4.2.1-3696 criterion 6 (PO 20.10.2026 10:22): in a session with isInteractive === false (claude -p, build and worker
@@ -40,7 +40,7 @@ describe('headless sessions (item 4.2.1-3696 criterion 6)', () => {
     const { w, seen, registered } = mk(on)
     await run($, true)
     expect(w.sent.length).toBeGreaterThan(0)
-    expect(CWD_FILES(w.files).some((f) => f.includes('.kinitro-ai-') || f.endsWith('kinitro-ai.log'))).toBe(true)
+    expect(CWD_FILES(w.files).some((f) => f.includes('.kinitro-ai-') || /kinitro-ai.[^/]*.log$/.test(f))).toBe(true)
     expect(registered).toContain('probe')
     expect(seen.join('\n')).toContain('kinitro')
   })
@@ -114,7 +114,7 @@ describe('headless rule and wake tool (item 4.2.1-4672 P1, P2)', () => {
     expect(w.sent.length).toBeGreaterThan(0)
     expect(seen.join('\n')).toContain('kinitro')
     expect(w.files.has('/u/.kinitro-ai/headless.log')).toBe(false)
-    expect(w.files.get('/w/b/kinitro-ai.log')).toContain('active (interactive=false, entrypoint=remote_cowork)')
+    expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid))).toContain('active (interactive=false, entrypoint=remote_cowork)')
   })
 
   test('P1: KINITRO_AI_MODE=on makes an sdk session active', async ($, on) => {

@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { memoryStartBlock, rankNotes, ruleLine } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // 0.27.0 (item 4.2.1-4316, D-MEMPUSH): one memory for every attached session. The kinitro memory comes ONCE per context (start, compaction, domain choice) as one block
 // ranked by the open work; every other prompt carries the rule line and the todo changes only; a failed read is tried again; the plugin names no node by code (R11).
@@ -109,8 +109,10 @@ describe('K1 first prompt: one memory block', () => {
 })
 
 describe('K2 the other prompts: the rule line and nothing else', () => {
-  test('second prompt without a change: no todo text, no push line, the rule line; a 600-char "Every turn" section is cut to 300 and the cut is logged once', async ($, on) => {
-    const long = 'R'.repeat(600)
+  test('second prompt without a change: no todo text, no push line, the rule line; an "Every turn" section of 7000 chars is cut at a line end with the shortened note and the cut is logged once', async ($, on) => {
+    const long = Array.from({ length: 70 }, (_, i) => `- rule ${i}: ${'R'.repeat(90)}`).join('\n')   // 70 lines, about 7000 chars
+    const kept = long.slice(0, long.lastIndexOf('\n', 6000))
+    const note = `(every-turn block shortened: ${kept.length} of ${long.length} characters; ask get-briefing)`
     const { seen, turns, w } = mk(on, { todo: () => body([{ text: 'remember me', item: 1 }]), instructions: INSTR(long) })
     await probe($, 'reload')
     await $.prompt.submit({ text: 'one' } as any)
@@ -119,17 +121,22 @@ describe('K2 the other prompts: the rule line and nothing else', () => {
     expect(seen[1]).not.toContain('remember me')
     expect(seen[1]).not.toContain('Your kinitro memory')
     expect(seen[1]).not.toContain('Update your todos now')
-    expect(seen[1]).toContain(`Every turn:\n${'R'.repeat(300)}`)
-    expect(seen[1]).not.toContain('R'.repeat(301))
-    expect(seen[0]).toContain(`Every turn:\n${'R'.repeat(300)}`)
-    const cuts = (w.files.get('/w/b/kinitro-ai.log') ?? '').split('\n').filter((l) => l.includes('rule line cut from 600'))
+    expect(seen[1]).toContain(`Every turn:\n${kept}\n${note}`)
+    expect(seen[1]).not.toContain('- rule 69:')
+    expect(seen[0]).toContain(`Every turn:\n${kept}\n${note}`)
+    const cuts = (w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').split('\n').filter((l) => l.includes(`rule line cut from ${long.length}`))
     expect(cuts).toHaveLength(1)
   })
-  test('the rule line function: at most 300 characters, the original length of a cut one', () => {
+  test('the rule line function: a block up to the cap goes in whole (a sentence over 300 chars too); a longer one is cut at a line end and says so', () => {
     expect(ruleLine('short rule')).toEqual({ text: 'short rule' })
-    const r = ruleLine('x'.repeat(301))
-    expect(r.text).toHaveLength(300)
-    expect(r.cutFrom).toBe(301)
+    const sentence = 'With the PO in conversation: discuss and decide; ' + 'x'.repeat(300)
+    expect(ruleLine(sentence)).toEqual({ text: sentence })
+    const lines = Array.from({ length: 200 }, (_, i) => `- line ${i} ${'y'.repeat(40)}`).join('\n')
+    const r = ruleLine(lines)
+    expect(r.cutFrom).toBe(lines.length)
+    expect(r.text).toMatch(/\n\(every-turn block shortened: \d+ of \d+ characters; ask get-briefing\)$/)
+    expect(r.text.split('\n').slice(0, -1).every((l) => /^- line \d+ y{40}$/.test(l))).toBe(true)   // only whole lines
+    expect(ruleLine('z'.repeat(7000)).text).toContain('shortened: 6000 of 7000')   // no line end: cut at the cap
   })
 })
 
@@ -171,7 +178,7 @@ describe('K3 the todo delta', () => {
     await submit($, turns, 1)
     expect(seen[1]).not.toContain('Your kinitro memory')
     // the other session writes the shared state file with its own keys; a refill of this session drops them
-    w.files.set('/w/b/.kinitro-ai-state.json', JSON.stringify({ memorySid: 'OTHER', todoSeen: { '1': 'x' } }))
+    w.files.set(sf('/w/b/.kinitro-ai-state.json', w.sid), JSON.stringify({ memorySid: 'OTHER', todoSeen: { '1': 'x' } }))
     await ($ as any).session.start({ isInteractive: true, surface: 'terminal', cwd: '/w/b' }).catch(() => undefined)
     await submit($, turns, 2)
     expect(seen[2]).toContain('Your kinitro memory')
@@ -299,7 +306,7 @@ describe('K7 the weekly review line', () => {
     await compact($)
     await submit($, turns, 3)
     expect(seen[2]).toContain(REVIEW)
-    expect(JSON.parse(w.files.get('/w/b/.kinitro-ai-state.json')!).reviewPromptAt).toBeGreaterThan(NOW)
+    expect(JSON.parse(w.files.get(sf('/w/b/.kinitro-ai-state.json', w.sid))!).reviewPromptAt).toBeGreaterThan(NOW)
   })
   test('control: a line with [review: next sprint] (not a date) is never due', async ($, on) => {
     const { seen } = mk(on, { todo: () => body([{ text: 'x' }]), notes: () => noteLine(10, 1, 'Open question — evidence: e', ' [type: lesson] [review: next sprint]') })
@@ -313,13 +320,13 @@ describe('K7 the weekly review line', () => {
 
 describe('K8 /kinitro status', () => {
   test('holds the memory: and rule line: lines; the old todo line is gone', async ($, on) => {
-    const { seen } = mk(on, { todo: () => body([{ text: 'a' }, { text: 'b' }]), notes: () => [noteLine(1, 1, 'n1'), noteLine(2, 2, 'n2'), noteLine(3, 3, 'n3')].join('\n'), instructions: INSTR('R'.repeat(450)) })
+    const { seen } = mk(on, { todo: () => body([{ text: 'a' }, { text: 'b' }]), notes: () => [noteLine(1, 1, 'n1'), noteLine(2, 2, 'n2'), noteLine(3, 3, 'n3')].join('\n'), instructions: INSTR('R'.repeat(6500)) })
     await probe($, 'reload')
     await $.prompt.submit({ text: 'one' } as any)
     expect(seen).toHaveLength(1)
     const d = JSON.parse(await probe($, 'status')).details.join('\n')
     expect(d).toMatch(/memory: delivered \d\d:\d\d \([\d,]+ chars, todos 2, notes 3 of 3\)/)
-    expect(d).toContain('rule line: 300 chars (cut from 450)')
+    expect(d).toMatch(/rule line: [\d,]+ chars \(cut from 6,500\)/)
     expect(d).not.toContain('todos: full text when the list changes')
   })
   test('no rule line in the briefing: "rule line: 0 chars"; before the first prompt: "memory: not delivered yet"', async ($, on) => {
@@ -373,7 +380,7 @@ describe('K10 node references without codes (R11)', () => {
     const reads = memoryCalls(w)
     expect(reads.length).toBeGreaterThan(0)
     for (const c of reads) expect(Object.keys(c.args).filter((k) => k !== 'contentTypeCode' && k !== 'domainRef' && k !== 'tool_use_id')).toEqual([])   // no node named at all
-    const log = w.files.get('/w/b/kinitro-ai.log') ?? ''
+    const log = w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
     expect(log).not.toContain('graph_code_retired')
     expect(log).not.toContain('briefing FAILED')
   })

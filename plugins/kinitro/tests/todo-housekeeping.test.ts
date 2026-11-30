@@ -1,7 +1,7 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { CHAT_TAIL_BEGIN, CHAT_TAIL_END, chatTailBlock, contextReminder, memoryStartBlock, parseTodos, todoAgeMs, todoDelta, todoDeltaBlock, todoPushLine, todoSnapshot } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // 0.23.1 (PO 2026-10-16): todo housekeeping, chat tail. 0.27.0 (item 4.2.1-4316): the todos come in full once per context in the start block (R1), every other prompt carries the delta only (R3)
 const NOW = Date.UTC(2026, 9, 16, 2, 30)   // 16.10.2026 02:30 UTC
@@ -102,7 +102,7 @@ describe('todo list through prompt.submit', () => {
     await $.prompt.submit({ text: 'four' } as any)
     expect(seen[3]).not.toContain('Todos changed since your last turn')
     // the snapshot of the last prompt is persisted with the session id
-    const st = JSON.parse(w.files.get('/w/b/.kinitro-ai-state.json')!)
+    const st = JSON.parse(w.files.get(sf('/w/b/.kinitro-ai-state.json', w.sid))!)
     expect(Object.keys(st.todoSeen)).toEqual(['1', '2', '3'])
     expect(st.memorySid).toBe('S7')
     // nothing was written to the todo list: no todo text lost
@@ -130,7 +130,7 @@ describe('todo list through prompt.submit', () => {
   test('a restarted hook process reads the snapshot from the state file and stays quiet', async ($, on) => {
     const seen: string[] = [], turns = { n: 6 }
     const w = mk(on, { get: () => list1 }, turns, seen)
-    w.files.set('/w/b/.kinitro-ai-state.json', JSON.stringify({ memorySid: 'S7', todoSeen: todoSnapshot(clean(list1)) }))
+    w.files.set(sf('/w/b/.kinitro-ai-state.json', w.sid), JSON.stringify({ memorySid: 'S7', todoSeen: todoSnapshot(clean(list1)) }))
     await ($ as any).session.start({ isInteractive: true, surface: 'terminal', cwd: '/w/b' }).catch(() => undefined)
     await probe($, 'reload')
     await $.prompt.submit({ text: 'after restart' } as any)
@@ -141,7 +141,7 @@ describe('todo list through prompt.submit', () => {
   test('an old state file with todoHash and todoSid reads without error and gives the block once', async ($, on) => {
     const seen: string[] = [], turns = { n: 6 }
     const w = mk(on, { get: () => list1 }, turns, seen)
-    w.files.set('/w/b/.kinitro-ai-state.json', JSON.stringify({ todoHash: '1:x', todoSid: 'S7', mirror: 'on' }))
+    w.files.set(sf('/w/b/.kinitro-ai-state.json', w.sid), JSON.stringify({ todoHash: '1:x', todoSid: 'S7', mirror: 'on' }))
     await ($ as any).session.start({ isInteractive: true, surface: 'terminal', cwd: '/w/b' }).catch(() => undefined)
     await probe($, 'reload')
     await $.prompt.submit({ text: 'a' } as any)
@@ -292,7 +292,7 @@ describe('chat tail at session start and after compaction (PO 2026-10-16)', () =
     expect(waits).toContain(3000)
     expect(seen[0]).not.toContain(CHAT_TAIL_BEGIN)
     expect(seen[0]).toContain('Your kinitro memory')
-    expect(w.files.get('/w/b/kinitro-ai.log')).toMatch(/chat tail skipped: timeout/)
+    expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid))).toMatch(/chat tail skipped: timeout/)
   })
   test('a failed read is skipped silently and logged', async ($, on) => {
     const seen: string[] = [], ctx = { turns: 0, fail: true }
@@ -300,6 +300,6 @@ describe('chat tail at session start and after compaction (PO 2026-10-16)', () =
     await probe($, 'reload')
     await $.prompt.submit({ text: 'a' } as any)
     expect(seen[0]).not.toContain('read-chat-tail (more turns)')
-    expect(w.files.get('/w/b/kinitro-ai.log')).toMatch(/chat tail skipped: .*chat_no_active_chapter/)
+    expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid))).toMatch(/chat tail skipped: .*chat_no_active_chapter/)
   })
 })

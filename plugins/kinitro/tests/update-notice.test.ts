@@ -1,11 +1,11 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { compareVersions, publishedVersion, updateNotice } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // Update notice (PO 2026-10-16): at the first prompt the plugin reads the published marketplace.json on the download page
 // (at most once per 24 h, 2.5 s, silent on error) and tells a newer version in one line.
-const STATE = '/w/b/.kinitro-ai-state.json'
+const STATE = sf('/w/b/.kinitro-ai-state.json', 'S9')
 const PAGE = 'https://methos.kinitro.ai/download/plugins/claude/'
 const market = (version: string) => JSON.stringify({ name: 'kinitro-ai', plugins: [{ name: 'kinitro-ai', source: './plugins/kinitro-ai', version }] })
 const mk = (on: any, answer: () => unknown, files: [string, string][] = [], turns = 0) => {
@@ -37,7 +37,7 @@ describe('update notice', () => {
     await probe($, 'reload')
     await $.prompt.submit({ text: 'a', origin: { kind: 'composer' } } as any)
     expect(fetched).toEqual([PAGE + 'marketplace.json'])
-    expect(seen[0]).toContain(`kinitro 0.28.0 is available (you run 0.27.7). Claude Code: run /kinitro update.`)   // 0.26.0 (P8): the notice names the step of the surface (here a terminal session)
+    expect(seen[0]).toContain(`kinitro 0.28.0 is available (you run 0.27.8). Claude Code: run /kinitro update.`)   // 0.26.0 (P8): the notice names the step of the surface (here a terminal session)
   })
   test('equal: no notice', async ($, on) => {
     const { seen, fetched } = mk(on, ok('0.23.2'))
@@ -59,7 +59,7 @@ describe('update notice', () => {
     await $.prompt.submit({ text: 'a' } as any)
     expect(seen.length).toBe(1)
     expect(seen[0]).not.toContain('is available')
-    expect(w.files.get('/w/b/kinitro-ai.log')).toMatch(/update check failed: /)
+    expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid))).toMatch(/update check failed: /)
   })
   test('no answer within the deadline: the prompt is not blocked, no notice, logged as timeout', async ($, on) => {
     const waits: number[] = []
@@ -70,14 +70,14 @@ describe('update notice', () => {
     expect(r).toBe('returned')
     expect(waits).toContain(2500)
     expect(seen[0]).not.toContain('is available')
-    expect(w.files.get('/w/b/kinitro-ai.log')).toMatch(/update check failed: timeout after 2500 ms/)
+    expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid))).toMatch(/update check failed: timeout after 2500 ms/)
   })
   test('HTTP error status: no notice, logged', async ($, on) => {
     const { w, seen } = mk(on, () => ({ status: 404, ok: false, headers: {}, text: 'not found' }))
     await probe($, 'reload')
     await $.prompt.submit({ text: 'a' } as any)
     expect(seen[0]).not.toContain('is available')
-    expect(w.files.get('/w/b/kinitro-ai.log')).toMatch(/update check failed: HTTP 404/)
+    expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid))).toMatch(/update check failed: HTTP 404/)
   })
   test('at most once per 24 h: a recent check is not repeated, its version still gives the notice', async ($, on) => {
     const { seen, fetched } = mk(on, ok('0.30.0'), [[STATE, JSON.stringify({ updateCheckedAt: Date.now() - 3600_000, updateLatest: '0.28.0' })]])

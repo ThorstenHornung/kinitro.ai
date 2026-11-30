@@ -1,7 +1,7 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { approvalContextBlock, approvalFromAnswer, bandModel, refreshErrorNote } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // 0.24.1 (item 4.2.1-3764): "approval needed" is a normal outcome. A server whose domain gamma needs the person's approval:
 // open-domain {domain: gamma} answers seat_approval_required with the link and its label as fields; open-domain {request}
@@ -129,7 +129,7 @@ describe('approval flow (criteria 1-5)', () => {
     expect(domainCalls(w, 'gamma')).toBe(1)
     expect(requestCalls(w)).toBeLessThanOrEqual(5)
     expect(srv.requests).toBe(1)
-    expect(w.files.get('/w/b/kinitro-ai.log') ?? '').not.toContain('briefing FAILED')
+    expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').not.toContain('briefing FAILED')
   })
 
   test('A4: a hanging binding does not hold set-domain past the budget; control: a hanging {request} does not hold selection-done', async ($, on) => {
@@ -269,7 +269,7 @@ describe('round 2', () => {
     for (let i = 0; i < 10 && !srv.release; i++) await probe($, 'status')   // the check runs in the background
     expect(typeof srv.release).toBe('function')
     await ($ as any).tool.call({ tool: 'mcp__plugin_kinitro_kinitro_ai__open-domain', domain: 'dom-alpha' })   // the agent's own call
-    expect(w.files.get('/w/b/kinitro-ai.log') ?? '').toContain('open-domain called by the agent')
+    expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').toContain('open-domain called by the agent')
     srv.release!(ok({ status: 'pending' }))
     await probe($, 'status')
     expect(json(await probe($, 'set-domain', { domain: 'alpha' })).bound).toBe(true)   // control: a bind after the check

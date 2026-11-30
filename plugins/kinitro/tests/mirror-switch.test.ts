@@ -1,10 +1,10 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // The chat mirroring switch (PO 2026-10-16): probe mirror on|off, default on, persisted in .kinitro-ai-state.json.
 // Off: no mirror-messaging call on any path (session start, prompt.submit, end of turn, compaction). On again: from the next turn, no backfill.
-const STATE = '/w/b/.kinitro-ai-state.json'
+const STATE = sf('/w/b/.kinitro-ai-state.json', 'S7')
 const done = { reason: 'answer', durationMs: 1, isAborted: false } as const
 const mk = (on: any, files: [string, string][] = []) => {
   on('turn.complete', async () => ({ text: '' }))
@@ -43,7 +43,7 @@ describe('chat mirroring switch', () => {
     await probe($, 'status')
     expect(mirrorCalls(w)).toEqual([])
     expect(w.sent.length).toBeGreaterThanOrEqual(before)
-    expect(w.files.get('/w/b/.kinitro-ai-outbox.json') ?? '[]').not.toContain('o1')
+    expect(w.files.get(sf('/w/b/.kinitro-ai-outbox.json', w.sid)) ?? '[]').not.toContain('o1')
   })
   test('the status line names the state after each switch', async ($, on) => {
     mk(on)

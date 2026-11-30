@@ -1,7 +1,7 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { isKeyRefusal, scrubKey, secondConnections, secondConnectionText, sessionKeyOf } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // 0.24.0 (item 4.2.1-3590, PO 19.10.2026): the session key is mandatory. A server that mints keys and refuses every verb
 // without one; the plugin obtains the key with open-domain, keeps it per Claude session ($.state), adds it to every call of
@@ -117,7 +117,7 @@ describe('session key', () => {
     expect(srv.minted).toHaveLength(1)
     expect(noKeyInFiles(w)).toEqual([])
     expect(await probe($, 'status')).not.toContain('kss_')
-    expect(r).toContain('[kinitro 0.27.7]')   // 0.26.0 (P5): no environment in the Prod marker
+    expect(r).toContain('[kinitro 0.27.8]')   // 0.26.0 (P5): no environment in the Prod marker
     expect(r).not.toContain('kss_')
     expect(r).not.toContain("pass domainRef:'beta'")
   })
@@ -206,7 +206,7 @@ describe('session key', () => {
   test('P8: an unsent turn of another Claude session is not sent with this session\'s key', async ($, on) => {
     const srv = newSrv()
     const other = JSON.stringify([{ sessionId: 'OTHER', turnId: 'x1', prompt: 'p', answer: 'a', eventTs: '2026-10-19T00:00:00Z', domainRef: 'beta' }])
-    const w = mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n'], ['/w/b/.kinitro-ai-outbox.json', other]])
+    const w = mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n'], [sf('/w/b/.kinitro-ai-outbox.json', 'K1'), other]])
     await probe($, 'reload')
     await $.prompt.submit({ text: 'mine', origin: { kind: 'composer' } } as any)
     await $.turn.complete({ reason: 'answer', durationMs: 1, isAborted: false, turnId: 'm1', answer: 'done' } as any)

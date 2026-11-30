@@ -2,6 +2,10 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.27.8 (30.11.2026)
+- Session-local plugin files: briefing cache, state, inbox, outbox, pending prompts and log now include the Claude session id. Concurrent seats in one working folder can no longer overwrite each other's briefing, chat queue or log.
+- A briefing cache is accepted only for the bound agent node. A matching pre-0.27.8 shared cache is migrated once; a cache for another seat is ignored and named in the session log.
+
 ## kinitro-cloud 0.27.3 (30.11.2026)
 - KINITRO-CLOUD IS SILENT IN EVERY LOCAL CLAUDE CODE SESSION (PO 30.11.2026: the plugin is for cloud agents only). Live defect: the plugin reaches terminal seat sessions through the claude.ai account sync. Its only stand-down was the kinitro module's heartbeat, which is stale after 15 idle minutes, so an idle seat session got a second briefing on its next prompt (the Hotfix seat, 30.11.).
 - The hook now returns at once when `CLAUDE_CODE_ENTRYPOINT` is cli, claude-desktop, claude-vscode, claude-jetbrains or sdk-*, unless `CLAUDE_CODE_REMOTE` is true (Claude Code on the web). Cowork and chats without an entrypoint are briefed as before. Self-test: 12 new cases.

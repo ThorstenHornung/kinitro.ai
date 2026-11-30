@@ -1,6 +1,6 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, sf } from './world'
 
 // a fresh module = the hook process restarted after a `cd` (the live bug of 2026-10-09)
 test('a session bound to A keeps A when its hook process restarts in a folder with default B', async ($, on) => {
@@ -18,5 +18,5 @@ test('a session bound to A keeps A when its hook process restarts in a folder wi
   expect(st).toContain('session home /w/a')
   expect(w.calls.filter((c) => c.endsWith('@beta'))).toEqual([])
   expect(w.files.get('/w/b/.kinitro-ai-domain')).toBe('beta\n')   // the other folder's default is left alone
-  expect(w.files.has('/w/a/kinitro-ai.log')).toBe(true)
+  expect(w.files.has(sf('/w/a/kinitro-ai.log', w.sid))).toBe(true)
 })
