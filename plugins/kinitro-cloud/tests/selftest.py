@@ -10,8 +10,14 @@ HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "
 fails = []
 
 
-def run(home, payload):
-    env = dict(os.environ, HOME=home, USERPROFILE=home)
+CLOUD = {"CLAUDE_CODE_REMOTE": "true"}
+
+
+def run(home, payload, surface=None):
+    """Runs the hook as a cloud session by default; `surface` replaces the entrypoint variables."""
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_REMOTE")}
+    env.update(CLOUD if surface is None else surface)
+    env.update(HOME=home, USERPROFILE=home)
     p = subprocess.run([sys.executable, "-I", HOOK], input=json.dumps(payload),
                        capture_output=True, text=True, env=env)
     return p.stdout.strip()
@@ -163,6 +169,31 @@ with tempfile.TemporaryDirectory() as home:
         fails.append("the domain name is not read from {id, name}: %r" % ctx.splitlines()[0][:80])
     else:
         print("  ok  the domain name is read from the open-domain answer")
+
+# PO 30.11.2026: kinitro-cloud is for cloud agents only; a local Code session is the kinitro plugin's ground
+with tempfile.TemporaryDirectory() as home:
+    sid = "E6"
+    run(home, {"hook_event_name": "PostToolUse", "session_id": sid,
+               "tool_name": "mcp__kinitro_ai__get-briefing",
+               "tool_response": [{"type": "text", "text": json.dumps({"text": "Rule 1: cached."})}]})
+    for name, surface in (("terminal", {"CLAUDE_CODE_ENTRYPOINT": "cli"}),
+                          ("desktop Code tab", {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}),
+                          ("VS Code", {"CLAUDE_CODE_ENTRYPOINT": "claude-vscode"}),
+                          ("headless SDK run", {"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})):
+        for event in ("SessionStart", "UserPromptSubmit"):
+            check("%s, %s, no module record, briefing cached: stays silent" % (name, event),
+                  run(home, {"hook_event_name": event, "session_id": sid}, surface), False)
+    # the 30.11. case: a seat session idle for an hour, heartbeat stale
+    module_record(home, sid, turn_at=utc(60 * 60))
+    check("terminal, stale heartbeat after an idle hour: stays silent",
+          run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {"CLAUDE_CODE_ENTRYPOINT": "cli"}), False)
+    check("Claude Code on the web (entrypoint cli, CLAUDE_CODE_REMOTE=true): briefs",
+          run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid},
+              {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_REMOTE": "true"}), True)
+    check("Cowork (entrypoint remote_cowork): briefs",
+          run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {"CLAUDE_CODE_ENTRYPOINT": "remote_cowork"}), True)
+    check("no entrypoint at all (plain chat): briefs",
+          run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {}), True)
 
 if fails:
     print("\nFAILED:")

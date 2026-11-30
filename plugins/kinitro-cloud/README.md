@@ -37,5 +37,8 @@ reach the kinitro verbs.
 
 ## Scope
 
-Made for cloud sessions. In a Windows terminal the hook launcher may find no Python; disable the
-plugin on that machine and use `kinitro`, which is the right plugin there anyway.
+Made for cloud agents only (PO 30.11.2026). From 0.27.3 the hooks stay silent in every local Claude Code
+session (terminal, desktop Code tab, IDE, headless SDK run: `CLAUDE_CODE_ENTRYPOINT` cli, claude-desktop,
+claude-vscode, claude-jetbrains or sdk-*), whatever else the session holds: there `kinitro` is the right
+plugin, and an account sync that brings this plugin into a terminal does no harm. Claude Code on the web
+(`CLAUDE_CODE_REMOTE=true`), Cowork (`remote_cowork`) and chats without an entrypoint are briefed.

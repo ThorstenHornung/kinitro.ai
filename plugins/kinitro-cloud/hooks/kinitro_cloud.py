@@ -10,9 +10,16 @@ Three events (hooks.json):
   UserPromptSubmit the per-turn block from the cache
   PostToolUse      captures domain and briefing text from a kinitro tool answer
 
-Stand-down: where the kinitro plugin (hooks module) drives this session, it keeps a session
-record under ~/.kinitro-ai/sessions/<session id>.json. This script then stays silent, so the
-agent never gets two briefings. Item 4.2.1-4696, PO decision 20.11.2026.
+Stand-down, two rules:
+1. A local Claude Code session (terminal, desktop Code tab, IDE, headless SDK run) is the kinitro
+   plugin's ground: this script stays silent there, always, whatever the heartbeat says
+   (PO 30.11.2026: kinitro-cloud is for cloud agents only, never for Code agents). Cloud
+   sessions (CLAUDE_CODE_REMOTE=true), Cowork and chats without an entrypoint still get it.
+   Before 0.27.3 only rule 2 existed: after 15 idle minutes the heartbeat went stale and a
+   seat session got a second briefing on its next prompt.
+2. Where the kinitro plugin (hooks module) drives this session, it keeps a session record
+   under ~/.kinitro-ai/sessions/<session id>.json. This script then stays silent, so the
+   agent never gets two briefings. Item 4.2.1-4696, PO decision 20.11.2026.
 """
 import json
 import os
@@ -70,6 +77,18 @@ def save_state(session_id, state):
         os.chmod(p, 0o600)
     except Exception:
         pass
+
+
+LOCAL_CODE_ENTRYPOINTS = ("cli", "claude-desktop", "claude-vscode", "claude-jetbrains")
+
+
+def local_code_session(env=None):
+    """True in a local Claude Code session, where the kinitro plugin is the right plugin."""
+    env = os.environ if env is None else env
+    if str(env.get("CLAUDE_CODE_REMOTE", "")).strip().lower() == "true":
+        return False                               # Claude Code on the web: this plugin's ground
+    entry = str(env.get("CLAUDE_CODE_ENTRYPOINT", "")).strip().lower()
+    return entry in LOCAL_CODE_ENTRYPOINTS or entry.startswith("sdk-")
 
 
 def module_drives(session_id):
@@ -205,6 +224,8 @@ def main():
     event = data.get("hook_event_name") or ""
     session_id = data.get("session_id") or ""
 
+    if local_code_session():
+        return 0                                   # a Code session: the kinitro plugin's ground
     if module_drives(session_id):
         return 0                                   # the kinitro plugin is briefing this session
 

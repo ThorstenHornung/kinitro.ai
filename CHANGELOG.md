@@ -2,6 +2,10 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## kinitro-cloud 0.27.3 (30.11.2026)
+- KINITRO-CLOUD IS SILENT IN EVERY LOCAL CLAUDE CODE SESSION (PO 30.11.2026: the plugin is for cloud agents only). Live defect: the plugin reaches terminal seat sessions through the claude.ai account sync. Its only stand-down was the kinitro module's heartbeat, which is stale after 15 idle minutes, so an idle seat session got a second briefing on its next prompt (the Hotfix seat, 30.11.).
+- The hook now returns at once when `CLAUDE_CODE_ENTRYPOINT` is cli, claude-desktop, claude-vscode, claude-jetbrains or sdk-*, unless `CLAUDE_CODE_REMOTE` is true (Claude Code on the web). Cowork and chats without an entrypoint are briefed as before. Self-test: 12 new cases.
+
 ## 0.27.7 (26.11.2026)
 - THE INBOX FETCH KEEPS THE LAST MESSAGE'S CURSOR AND STARTS FROM THE BIND TIME (item 4.2.1-4945). Live defect measured on Production: the mirror fetch answers nextCursor null on every call, also when it returns messages (each message carries its own cursor), and a fetch without cursor starts from now. The plugin stored only nextCursor, so since 0.27.5 dropped the cursor on a seat change every fetch started from now: no message ever arrived and no wake started.
 - After each page the cursor is nextCursor, else the cursor of the last returned message, else the old one. With no stored cursor the fetch starts at the seat's bind time minus the 30 s grace (cursor form: .NET ticks, "|", zero GUID; computed with BigInt). The paging loop continues on more or hasMore (at most 5 rounds).
