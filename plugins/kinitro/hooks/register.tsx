@@ -59,7 +59,7 @@ const FETCH_MS = 60000
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.9'
+const VERSION = '0.27.10'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -2020,7 +2020,9 @@ function syncInboxSeat(inbox: InboxFile): boolean {
   const fresh = inbox.seat === undefined && !inbox.messages.length && !inbox.cursor
   if (!fresh) { delete inbox.cursor; for (const m of inbox.messages) m.told = true }
   inbox.seat = key
-  inbox.boundAt = fresh && sessionRecord?.startedAt ? sessionRecord.startedAt : new Date().toISOString()
+  // 0.27.10: the bind time is always now. It used to be the session's start time for a fresh file; a session started days ago (resumed, reloaded, or a new per-session file)
+  // then took every message since that start, the whole old backlog, as new.
+  inbox.boundAt = new Date().toISOString()
   return true
 }
 /** Called when a briefing of a seat is loaded: the seat's bind time starts here. */

@@ -261,3 +261,50 @@ describe('own-seat filter (item 4.2.1-5068)', () => {
     expect(wakes(prompts)).toHaveLength(0)
   })
 })
+
+// 0.27.10 (PO 01.12.2026, item 4.2.1-5068): the bind time of a fresh inbox file is now, never the start of the session. A session started days
+// ago (resumed, reloaded, or one whose per-session inbox file is new) no longer takes the whole old backlog as new messages.
+describe('no backlog after a reload (item 4.2.1-5068)', () => {
+  const OLD2 = [1, 2, 3].map((i) => ({ at: `2026-10-20T1${i}:00:00Z`, from: 'Manager', text: `october chat ${i}` }))
+  const startedLongAgo = (w: any) => w.files.set('/u/.kinitro-ai/sessions/S9.json', JSON.stringify({ sessionId: 'S9', home: '/w/b', domain: 'beta', startedAt: '2026-10-20T09:00:00Z' }))
+
+  test('W12: a session started weeks ago with a new, empty inbox file and a server that serves an old backlog: no wake, no context block; a newer message wakes once', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const msgs: Array<Record<string, unknown>> = [...OLD2]
+    const { w, prompts } = mk(on, msgs, true)
+    startedLongAgo(w)
+    await start($)
+    await clock.advance(61_000)
+    await clock.advance(61_000)
+    expect(wakes(prompts)).toHaveLength(0)
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as any)
+    const typed = prompts.filter((p) => p.origin?.kind !== 'plugin').pop()
+    expect((typed?.context ?? []).join(' ')).not.toContain('october chat')
+    msgs.push({ ...MSG, text: 'fresh after the bind' })
+    await clock.advance(61_000)
+    expect(wakes(prompts)).toHaveLength(1)
+    expect(wakes(prompts)[0].text).toContain('fresh after the bind')
+    expect(wakes(prompts)[0].text).not.toContain('october chat')
+    await $.turn.complete({ ...done, turnId: 'w12', answer: 'ok' } as any)
+    await clock.advance(61_000)
+    expect(wakes(prompts)).toHaveLength(1)
+  })
+
+  test('W13: after /reload-plugins in that session the backlog stays out and a newer message still wakes once', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const msgs: Array<Record<string, unknown>> = [...OLD2]
+    const { w, prompts } = mk(on, msgs, true)
+    startedLongAgo(w)
+    await start($)
+    await clock.advance(61_000)
+    await probe($, 'reload')
+    await clock.advance(61_000)
+    await clock.advance(61_000)
+    expect(wakes(prompts)).toHaveLength(0)
+    msgs.push({ ...MSG, text: 'fresh after the reload' })
+    await clock.advance(61_000)
+    expect(wakes(prompts)).toHaveLength(1)
+    expect(wakes(prompts)[0].text).toContain('fresh after the reload')
+    expect(wakes(prompts)[0].text).not.toContain('october chat')
+  })
+})

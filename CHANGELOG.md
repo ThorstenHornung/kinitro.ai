@@ -2,6 +2,10 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.27.10 (01.12.2026)
+- NO OLD BACKLOG AFTER A RELOAD (PO 01.12.2026, item 4.2.1-5068). Live defect on 0.27.8: after `/reload-plugins` the next inbox wake handed the session 50 old chat messages from 20.10.2026. Cause: for a fresh inbox file (the per-session file of 0.27.8 is new after a reload or in a resumed session) the bind time was taken from the session record's start time, which can be weeks old; the first fetch cursor and the bind-time filter then accepted everything since that start.
+- The bind time of a seat is now the moment it is bound in this process, always (the rule stays: only messages after the seat's bind time, with the 30 s clock grace). Tests W12 and W13 in inbox-wake.test.ts: a session started weeks ago with a new inbox file and a server serving an old backlog (also after a reload) gives no wake and no context block; a newer message wakes once.
+
 ## 0.27.9 (01.12.2026)
 - ONLY MESSAGES OF OTHER SEATS WAKE THE SESSION (PO 01.12.2026, item 4.2.1-5068). Live defect: two sessions bound to the same seat (the Architect terminal and its kinitro voice chat) mirror into one chat, so each one's turns were fetched by the other as new chat messages and woke it, in an endless echo every 1 to 3 minutes.
 - The inbox fetch now skips a message written by this session's own seat: matched by the sender's agent node id when the message carries one, else by the seat name (case-insensitive). Messages of other seats and of people are fetched and wake the session as before. The skip count is logged. Tests W9 to W11 (inbox-wake).

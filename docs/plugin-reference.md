@@ -177,6 +177,7 @@ The plugin sends what you typed, what another agent sent to this session and the
 - Which prompt is whose is decided by the engine's `origin.kind`, never by the text: `composer`, `bridge`, `slack-ping` and `sdk` are yours; `peer`, `peer-send-message`, `coordinator`, `projects-relay` and `observer` are another agent's (sent with `promptFrom: "agent"`); every other kind is dropped.
 - Tool calls, thinking and injected instruction blocks are not sent. Subagent turns are skipped.
 - Each turn is marked with its session. Several sessions of the same agent share one chat.
+- From 0.27.10 (item 4.2.1-5068) the bind time of a seat is always the moment it is bound in this process, never the start of the session: after `/reload-plugins` or in a resumed session with a new per-session inbox file, messages from before the bind never wake the session or enter the context.
 - Each turn is written to `.kinitro-ai-outbox.json` first and then sent. A failed send is retried at the next prompt and every 60 seconds. Repeating a turn is safe: kinitro.ai answers `alreadyPresent`. The outbox keeps at most 200 entries.
 - Turns before a domain is chosen wait in the outbox and are sent after binding.
 - Every 60 seconds and at each prompt the plugin fetches new messages from that chat (`mirror-messaging` action `fetch` with a stored cursor). It stores them in `.kinitro-ai-inbox.json` and tells the agent at the next prompt, in the block "New messages in your kinitro.ai chat".
