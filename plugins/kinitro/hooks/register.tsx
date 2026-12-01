@@ -59,7 +59,7 @@ const FETCH_MS = 60000
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.8'
+const VERSION = '0.27.9'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -2028,6 +2028,20 @@ async function noteInboxSeat($: any) {
   try { await withInbox(async () => { const inbox = await readInbox($); if (syncInboxSeat(inbox)) await writeInbox($, inbox) }) } catch { /* ignore */ }
 }
 
+// 0.27.9 (PO 01.12.2026, item 4.2.1-5068): only messages of OTHER seats and of people reach this session. A message written by this
+// session's own seat (the mirrored turns of another session bound to the same seat) is skipped: two sessions on one seat otherwise wake
+// each other in an endless echo. Matched by the sender's agent node id when the message carries one, else by the seat's name.
+let ownSeatSkipped = 0
+const SENDER_ID_KEYS = ['agentNodeId', 'senderAgentNodeId', 'senderNodeId', 'fromNodeId', 'fromAgentNodeId']
+export function isOwnSeatMessage(m: any, ownIds: Array<string | undefined | null>, ownName: string | undefined | null): boolean {
+  const ids = ownIds.filter((x): x is string => typeof x === 'string' && !!x).map((x) => x.toLowerCase())
+  for (const k of SENDER_ID_KEYS) { const v = m?.[k]; if (typeof v === 'string' && v) return ids.includes(v.toLowerCase()) }
+  const from = String(m?.from ?? m?.sender ?? m?.speaker ?? '').trim().toLowerCase()
+  const own = String(ownName ?? '').trim().toLowerCase()
+  return !!from && !!own && from === own
+}
+const fromOwnSeat = (m: any) => isOwnSeatMessage(m, [keySeatId, briefing?.agentNodeId], seatName ?? briefing?.agentName)
+
 // new chat messages since the stored cursor (a first fetch without cursor starts from now)
 async function fetchInbox($: any) {
   if (fetching || !domainRef || !(await mirrorEnabled($))) return
@@ -2051,6 +2065,7 @@ async function fetchInbox($: any) {
       const page = (r?.messages ?? []) as any[]
       for (const m of page) {
         if (m?.sessionId === sid || m?.platform === MIRROR_PLATFORM && m?.sessionId === sid) continue   // our own mirrored turns
+        if (fromOwnSeat(m)) { ownSeatSkipped++; continue }   // 0.27.9: turns of another session on this same seat never wake this one
         const text = String(m?.text ?? m?.body ?? m?.content ?? '').trim()
         if (!text) continue
         got.push({ at: m?.at ?? m?.createdAt ?? m?.timestamp, from: m?.from ?? m?.sender ?? m?.senderType ?? m?.role, text, raw: undefined })
@@ -2070,6 +2085,7 @@ async function fetchInbox($: any) {
       inbox.messages = inbox.messages.slice(-BOX_MAX)
       await writeInbox($, inbox)
     })
+    if (ownSeatSkipped) { await log($, `inbox: ${ownSeatSkipped} message(s) of this session's own seat skipped`); ownSeatSkipped = 0 }
     lastFetch = new Date().toISOString()
   } catch (err: any) { await log($, `mirror fetch failed: ${String(err?.message ?? err).slice(0, 300)}`) }
   finally { fetching = false }
