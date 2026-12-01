@@ -2,6 +2,10 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.27.9 (01.12.2026)
+- ONLY MESSAGES OF OTHER SEATS WAKE THE SESSION (PO 01.12.2026, item 4.2.1-5068). Live defect: two sessions bound to the same seat (the Architect terminal and its kinitro voice chat) mirror into one chat, so each one's turns were fetched by the other as new chat messages and woke it, in an endless echo every 1 to 3 minutes.
+- The inbox fetch now skips a message written by this session's own seat: matched by the sender's agent node id when the message carries one, else by the seat name (case-insensitive). Messages of other seats and of people are fetched and wake the session as before. The skip count is logged. Tests W9 to W11 (inbox-wake).
+
 ## 0.27.8 (30.11.2026)
 - Session-local plugin files: briefing cache, state, inbox, outbox, pending prompts and log now include the Claude session id. Concurrent seats in one working folder can no longer overwrite each other's briefing, chat queue or log.
 - A briefing cache is accepted only for the bound agent node. A matching pre-0.27.8 shared cache is migrated once; a cache for another seat is ignored and named in the session log.

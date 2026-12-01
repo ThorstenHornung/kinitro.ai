@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { makeWorld, probe, sf } from './world'
-import { wakeText } from '../hooks/register'
+import { wakeText, isOwnSeatMessage } from '../hooks/register'
 
 // Item 4.2.1-4945 (PO 26.11.2026): a message that arrives in the agent's kinitro.ai chat while the Claude Code session is idle starts
 // a turn of its own: after the background inbox fetch, the plugin submits one prompt with every new message. Not while a turn runs,
@@ -219,5 +219,45 @@ describe('inbox wake (item 4.2.1-4945)', () => {
     expect(Number.isFinite(boundAt)).toBe(true)
     expect(ticksToMs(calls[0]!)).toBe(boundAt - 30000)
     expect(calls[1] ?? calls[0]).toBeDefined()
+  })
+})
+
+// 0.27.9 (PO 01.12.2026, item 4.2.1-5068): only messages of OTHER seats and of people wake the session; the turns of another session
+// bound to the same seat (mirrored into the same chat) are skipped, so two sessions on one seat no longer wake each other.
+describe('own-seat filter (item 4.2.1-5068)', () => {
+  const seatLog = (w: any) => String(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '')
+  const OWN = 'name-agent-beta'   // the seat name the test world gives the bound seat (the status line shows it)
+
+  test('W9: isOwnSeatMessage matches the sender node id first, else the seat name, case-insensitive', async () => {
+    expect(isOwnSeatMessage({ from: 'Architect' }, ['agent-beta'], 'Architect')).toBe(true)
+    expect(isOwnSeatMessage({ from: 'architect ' }, [undefined], 'Architect')).toBe(true)
+    expect(isOwnSeatMessage({ from: 'Manager' }, ['agent-beta'], 'Architect')).toBe(false)
+    expect(isOwnSeatMessage({ from: 'Thorsten' }, ['agent-beta'], 'Architect')).toBe(false)
+    expect(isOwnSeatMessage({ from: 'Architect', agentNodeId: 'agent-other' }, ['agent-beta'], 'Architect')).toBe(false)   // the id wins over the name
+    expect(isOwnSeatMessage({ from: 'Voice', senderAgentNodeId: 'AGENT-BETA' }, ['agent-beta'], 'Architect')).toBe(true)
+    expect(isOwnSeatMessage({ from: 'Architect' }, [], undefined)).toBe(false)   // no own seat known: nothing is skipped
+    expect(isOwnSeatMessage({}, ['agent-beta'], 'Architect')).toBe(false)
+  })
+
+  test('W10: a message of the own seat does not wake; a message of another seat in the same fetch does', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { w, prompts } = mk(on, [{ ...MSG, from: OWN, text: 'echo of my own turn' }, { ...MSG, from: 'Manager', text: 'please look at item 4855' }])
+    await start($)
+    await clock.advance(61_000)
+    const ws = wakes(prompts)
+    expect(ws).toHaveLength(1)
+    expect(ws[0].text).toContain('please look at item 4855')
+    expect(ws[0].text).not.toContain('echo of my own turn')
+    expect(ws[0].text).toContain('(1)')
+    expect(seatLog(w)).toContain("1 message(s) of this session's own seat skipped")
+  })
+
+  test('W11: only own-seat messages give no wake at all, also on later fetches', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { prompts } = mk(on, [{ ...MSG, from: OWN, text: 'echo one' }, { ...MSG, from: OWN.toUpperCase(), text: 'echo two' }], true)
+    await start($)
+    await clock.advance(61_000)
+    await clock.advance(61_000)
+    expect(wakes(prompts)).toHaveLength(0)
   })
 })
