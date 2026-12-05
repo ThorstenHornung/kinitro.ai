@@ -15,7 +15,7 @@ stays silent.
 
 ## Install
 
-- **Claude Code cloud sessions** (claude.ai/code, web and mobile): add the marketplace and install
+- **Claude Code cloud sessions** (claude.ai/code, web and mobile): silent since 0.27.4 (a Code session); the instructions below no longer give a briefing there. Older text: add the marketplace and install
   the plugin, `/plugin marketplace add ThorstenHornung/kinitro.ai`, then
   `/plugin install kinitro-cloud@kinitro-ai`. To have it in every cloud session of a repository,
   list the marketplace under `extraKnownMarketplaces` and `kinitro-cloud@kinitro-ai` under
@@ -37,8 +37,10 @@ reach the kinitro verbs.
 
 ## Scope
 
-Made for cloud agents only (PO 30.11.2026). From 0.27.3 the hooks stay silent in every local Claude Code
-session (terminal, desktop Code tab, IDE, headless SDK run: `CLAUDE_CODE_ENTRYPOINT` cli, claude-desktop,
-claude-vscode, claude-jetbrains or sdk-*), whatever else the session holds: there `kinitro` is the right
-plugin, and an account sync that brings this plugin into a terminal does no harm. Claude Code on the web
-(`CLAUDE_CODE_REMOTE=true`), Cowork (`remote_cowork`) and chats without an entrypoint are briefed.
+The fallback for chat sessions where the normal plugin does not run (PO 05.12.2026). From 0.27.4 the hooks
+process nothing in any Claude Code session: terminal, desktop Code tab, IDE, headless SDK run
+(`CLAUDE_CODE_ENTRYPOINT` cli, claude-desktop, claude-vscode, claude-jetbrains or sdk-*) and Claude Code on
+the web (`CLAUDE_CODE_REMOTE=true`). The script exits at once, with no output, no fetch and no state write.
+Cowork (`remote_cowork`), claude.ai chats and a session with an unknown or missing entrypoint are briefed,
+unless the kinitro plugin is active in that session (its session record and a fresh per-session file in the
+record's home folder).

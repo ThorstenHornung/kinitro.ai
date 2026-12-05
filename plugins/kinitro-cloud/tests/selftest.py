@@ -10,11 +10,11 @@ HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "
 fails = []
 
 
-CLOUD = {"CLAUDE_CODE_REMOTE": "true"}
+CLOUD = {"CLAUDE_CODE_ENTRYPOINT": "remote_cowork"}   # a chat surface; Claude Code on the web is silent since 0.27.4
 
 
 def run(home, payload, surface=None):
-    """Runs the hook as a cloud session by default; `surface` replaces the entrypoint variables."""
+    """Runs the hook as a Cowork chat by default; `surface` replaces the entrypoint variables."""
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_REMOTE")}
     env.update(CLOUD if surface is None else surface)
     env.update(HOME=home, USERPROFILE=home)
@@ -187,13 +187,38 @@ with tempfile.TemporaryDirectory() as home:
     module_record(home, sid, turn_at=utc(60 * 60))
     check("terminal, stale heartbeat after an idle hour: stays silent",
           run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {"CLAUDE_CODE_ENTRYPOINT": "cli"}), False)
-    check("Claude Code on the web (entrypoint cli, CLAUDE_CODE_REMOTE=true): briefs",
+    check("Claude Code on the web (entrypoint cli, CLAUDE_CODE_REMOTE=true): stays silent (PO 05.12.2026)",
           run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid},
-              {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_REMOTE": "true"}), True)
+              {"CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_REMOTE": "true"}), False)
+    check("Claude Code on the web (no entrypoint, CLAUDE_CODE_REMOTE=true): stays silent",
+          run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {"CLAUDE_CODE_REMOTE": "true"}), False)
     check("Cowork (entrypoint remote_cowork): briefs",
           run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {"CLAUDE_CODE_ENTRYPOINT": "remote_cowork"}), True)
     check("no entrypoint at all (plain chat): briefs",
           run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {}), True)
+    check("unknown entrypoint, no kinitro plugin record: briefs (fallback purpose)",
+          run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {"CLAUDE_CODE_ENTRYPOINT": "mystery-surface"}), True)
+    # unknown entrypoint with the normal plugin active: silent
+    module_record(home, sid, turn_at=utc(5))
+    check("unknown entrypoint, normal plugin active (fresh heartbeat): stays silent",
+          run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {"CLAUDE_CODE_ENTRYPOINT": "mystery-surface"}), False)
+    check("no entrypoint, normal plugin active (fresh heartbeat): stays silent",
+          run(home, {"hook_event_name": "UserPromptSubmit", "session_id": sid}, {}), False)
+
+# 0.27.4: the kinitro module writes no turnAt; a fresh per-session file in the record's home folder is its heartbeat
+with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work:
+    sid = "F7"
+    prompt = {"hook_event_name": "UserPromptSubmit", "session_id": sid}
+    p = module_record(home, sid, age_seconds=3600)              # old record, no turnAt
+    rec = json.load(open(p)); rec["home"] = work; json.dump(rec, open(p, "w"))
+    os.utime(p, (time.time() - 3600,) * 2)
+    check("module record without turnAt, no session file: briefs", run(home, prompt, {}), True)
+    state_file = os.path.join(work, ".kinitro-ai-state.%s.json" % sid)
+    open(state_file, "w").write("{}")
+    check("module record without turnAt, fresh state file in its home: stands down (unknown entrypoint)",
+          run(home, prompt, {"CLAUDE_CODE_ENTRYPOINT": "mystery-surface"}), False)
+    os.utime(state_file, (time.time() - 3600,) * 2)
+    check("module record without turnAt, stale state file: briefs", run(home, prompt, {}), True)
 
 if fails:
     print("\nFAILED:")
