@@ -11,15 +11,16 @@ Three events (hooks.json):
   PostToolUse      captures domain and briefing text from a kinitro tool answer
 
 Stand-down, two rules:
-1. A local Claude Code session (terminal, desktop Code tab, IDE, headless SDK run) is the kinitro
-   plugin's ground: this script stays silent there, always, whatever the heartbeat says
-   (PO 30.11.2026: kinitro-cloud is for cloud agents only, never for Code agents). Cloud
-   sessions (CLAUDE_CODE_REMOTE=true), Cowork and chats without an entrypoint still get it.
-   Before 0.27.3 only rule 2 existed: after 15 idle minutes the heartbeat went stale and a
-   seat session got a second briefing on its next prompt.
-2. Where the kinitro plugin (hooks module) drives this session, it keeps a session record
-   under ~/.kinitro-ai/sessions/<session id>.json. This script then stays silent, so the
-   agent never gets two briefings. Item 4.2.1-4696, PO decision 20.11.2026.
+1. Any Claude Code session (terminal, desktop Code tab, IDE, headless SDK run, Claude Code on the web)
+   is the kinitro plugin's ground: this script exits at once, silently, before any read or write
+   (PO 05.12.2026: kinitro-cloud is the fallback for chat sessions only; from 0.27.4 this includes
+   Claude Code on the web, which 0.27.3 still briefed). Cowork (remote_cowork), claude.ai chats and an
+   unknown or missing entrypoint are non-Code and still get it, unless rule 2 applies.
+2. Where the kinitro plugin (hooks module) drives this session, this script stays silent, so the agent
+   never gets two briefings. The module's session record is ~/.kinitro-ai/sessions/<session id>.json;
+   the module writes no turnAt there (0 of 2167 records, 05.12.2026), so a fresh per-session state,
+   briefing, inbox or log file in the record's home folder counts as the heartbeat too (0.27.4).
+   Item 4.2.1-4696, PO decision 20.11.2026.
 """
 import json
 import os
@@ -79,16 +80,40 @@ def save_state(session_id, state):
         pass
 
 
-LOCAL_CODE_ENTRYPOINTS = ("cli", "claude-desktop", "claude-vscode", "claude-jetbrains")
+CODE_ENTRYPOINTS = ("cli", "claude-desktop", "claude-vscode", "claude-jetbrains")
+SESSION_FILE_NAMES = (".kinitro-ai-state.%s.json", ".kinitro-ai-briefing.%s.json", ".kinitro-ai-inbox.%s.json",
+                      ".kinitro-ai.%s.log")    # per-session files of the kinitro plugin since 0.27.8, in the session's home folder
 
 
-def local_code_session(env=None):
-    """True in a local Claude Code session, where the kinitro plugin is the right plugin."""
+def code_session(env=None):
+    """True in any Claude Code session (terminal, desktop Code tab, IDE, SDK run, Claude Code on the web).
+
+    PO 05.12.2026: this plugin is the fallback for chat sessions where the kinitro plugin fails; it must
+    process hooks for non-Code sessions only. Cowork (remote_cowork), claude.ai chats and an unknown or
+    missing entrypoint count as non-Code.
+    """
     env = os.environ if env is None else env
-    if str(env.get("CLAUDE_CODE_REMOTE", "")).strip().lower() == "true":
-        return False                               # Claude Code on the web: this plugin's ground
     entry = str(env.get("CLAUDE_CODE_ENTRYPOINT", "")).strip().lower()
-    return entry in LOCAL_CODE_ENTRYPOINTS or entry.startswith("sdk-")
+    if "cowork" in entry:
+        return False
+    if str(env.get("CLAUDE_CODE_REMOTE", "")).strip().lower() == "true":
+        return True                                # Claude Code on the web
+    return entry in CODE_ENTRYPOINTS or entry.startswith("sdk-")
+
+
+def module_files_fresh(rec, session_id):
+    """True when the kinitro plugin (0.27.8 and later) touched a per-session file of this session lately.
+    It writes no turnAt to the session record; its state files live in the home folder named by the record."""
+    home = rec.get("home")
+    if not home or not isinstance(home, str):
+        return False
+    for pattern in SESSION_FILE_NAMES:
+        try:
+            if (time.time() - os.path.getmtime(os.path.join(home, pattern % session_id))) <= FRESH_SECONDS:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def module_drives(session_id):
@@ -101,6 +126,8 @@ def module_drives(session_id):
             return False
         with open(p, "r", encoding="utf-8") as fh:
             rec = json.load(fh)
+        if module_files_fresh(rec, session_id):
+            return True
         turn_at = rec.get("turnAt")
         if turn_at:
             stamp = time.mktime(time.strptime(turn_at[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
@@ -224,8 +251,8 @@ def main():
     event = data.get("hook_event_name") or ""
     session_id = data.get("session_id") or ""
 
-    if local_code_session():
-        return 0                                   # a Code session: the kinitro plugin's ground
+    if code_session():
+        return 0                                   # a Code session: the kinitro plugin's ground, no output, no fetch, no state
     if module_drives(session_id):
         return 0                                   # the kinitro plugin is briefing this session
 
