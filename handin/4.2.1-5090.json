@@ -1,0 +1,47 @@
+{
+  "item": "4.2.1-5090",
+  "seat": "Cloud Development B1",
+  "lease": "cl-20261206042003-4de6",
+  "mode": "design+build",
+  "branch": "cloud/5090-session-key-recovery",
+  "base": "c7bbefc",
+  "design": {
+    "path": "docs/items/staged/4.2.1-5090 session key recovery and seat bind.md",
+    "author": "Sonnet (step 1, e81b939, 3ff2203)",
+    "finisher": "Opus (step 2, 475497b)",
+    "decisions": [
+      "D1 never fall back to the domain default seat; show problem + fix, no retry until the person acts",
+      "D2 a re-bind uses the seat this session held in that domain (host atom seatBound), never a refused one",
+      "D3 seat_unavailable is recovered like a lost key",
+      "D4 proactive ensureKey at each prompt and at status, only when the briefing is loaded and the key is gone",
+      "D5 the seat-home folder name (seats\\Analyst) belongs to the launcher, not the plugin",
+      "D6 wm-update loopback-unreachable (02.12.) is out of scope: follow-up item proposal"
+    ],
+    "decisionsStatus": "settled by assumption, Architect may overrule",
+    "fold": "docs/plugin-reference.md session key item 4 and Seat setting paragraph (0.27.12)"
+  },
+  "build": {
+    "summary": "Plugin 0.27.12. Key recovery re-opens the session as the seat it held in that domain (recoverySeat, atom seatBound), treats seat_unavailable as a lost key, renews a lost key at the next prompt or status (ensureKey), and reports a failed renewal in status. A seat the domain refuses (agent_not_allowed) blocks every automatic retry (bindBlocked) and is shown at session start, in status, in the first prompt and in the tool answer with its fix; no fallback to the default seat. rollBack after a refused set-domain clears the bind problem. Second cloud hook: already delivered by kinitro-cloud 0.27.3/0.27.4, no change.",
+    "commits": ["f9b604f", "da5797a", "8263ef0"]
+  },
+  "tests": {
+    "runner": "claude plugin test, counted with the 5202 count script",
+    "wholePlugin": {"base": "317/319", "final": "329/331"},
+    "newFile": "plugins/kinitro/tests/key-recovery.test.ts K1-K12",
+    "reds": "2 prompt-mirror.test.ts criterion-2 tests, identical at base c7bbefc",
+    "kinitroCloudSelftest": "all cases pass",
+    "counterProofs": "19 build mutations: 18 red; M8 (ensureKey at prompt) cannot go red because the prompt's own tool calls renew the key (kept per D4, reviewer accepted); review fix K12 red without the rollBack line"
+  },
+  "review": "Opus final reviewer, separate from the builders: ready; 1 medium fixed in 8263ef0 (rollBack left bindProblem set after a refused set-domain), 1 low recorded (stale transport code after a DomainAmbiguous re-open could shorten the lock to 5 s)",
+  "dataSteps": "none",
+  "mergeNote": "Version 0.27.12 depends on 5202 (0.27.11). If 5202 merges first: rebase, keep 5202's try/finally block around the tool-hook retry and change only isKeyRefusal to needsRecovery inside it (design section 6); expected 339/337/2. If this merges first, 5202 renumbers to 0.27.13.",
+  "openItems": [
+    "H1 publish 0.27.11 and 0.27.12, update the three seats",
+    "H2 read Hotfix log / Manager agent file evidence if still available",
+    "H3 fix the Manager seat launcher/folder (seats\\Analyst) and its .kinitro-ai/agent; confirm agent nodes with list-agents",
+    "H4 kinitro-cloud 0.27.4+ in Hotfix and Manager seats",
+    "H5 register follow-up item: Manager seat wm-update loopback-unreachable (not this repo)",
+    "H6 forced key loss on Production and retired-seat probe on Test (acceptance)",
+    "H7 the three /kinitro status outputs as evidence for done"
+  ]
+}
