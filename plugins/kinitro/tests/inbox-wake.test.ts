@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { makeWorld, probe, sf } from './world'
-import { wakeText, isOwnSeatMessage } from '../hooks/register'
+import { wakeText, isOwnSeatMessage, classifyInboxMessage, receiptMessageId } from '../hooks/register'
 
 // Item 4.2.1-4945 (PO 26.11.2026): a message that arrives in the agent's kinitro.ai chat while the Claude Code session is idle starts
 // a turn of its own: after the background inbox fetch, the plugin submits one prompt with every new message. Not while a turn runs,
@@ -227,6 +227,7 @@ describe('inbox wake (item 4.2.1-4945)', () => {
 describe('own-seat filter (item 4.2.1-5068)', () => {
   const seatLog = (w: any) => String(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '')
   const OWN = 'name-agent-beta'   // the seat name the test world gives the bound seat (the status line shows it)
+  const OWNROW = '00000000-0000-0000-0000-00000000000'   // own-seat rows in the true payload shape: cursor, at, kind, sender, text, truncated (no from)
 
   test('W9: isOwnSeatMessage matches the sender node id first, else the seat name, case-insensitive', async () => {
     expect(isOwnSeatMessage({ from: 'Architect' }, ['agent-beta'], 'Architect')).toBe(true)
@@ -241,7 +242,7 @@ describe('own-seat filter (item 4.2.1-5068)', () => {
 
   test('W10: a message of the own seat does not wake; a message of another seat in the same fetch does', async ($, on) => {
     const clock = mock.clock(on, { now: Date.now() })
-    const { w, prompts } = mk(on, [{ ...MSG, from: OWN, text: 'echo of my own turn' }, { ...MSG, from: 'Manager', text: 'please look at item 4855' }])
+    const { w, prompts } = mk(on, [{ cursor: `639000000000000001|${OWNROW}1`, at: MSG.at, kind: 'agent', sender: OWN, text: 'echo of my own turn', truncated: false }, { ...MSG, from: 'Manager', text: 'please look at item 4855' }])
     await start($)
     await clock.advance(61_000)
     const ws = wakes(prompts)
@@ -254,7 +255,7 @@ describe('own-seat filter (item 4.2.1-5068)', () => {
 
   test('W11: only own-seat messages give no wake at all, also on later fetches', async ($, on) => {
     const clock = mock.clock(on, { now: Date.now() })
-    const { prompts } = mk(on, [{ ...MSG, from: OWN, text: 'echo one' }, { ...MSG, from: OWN.toUpperCase(), text: 'echo two' }], true)
+    const { prompts } = mk(on, [{ cursor: `639000000000000001|${OWNROW}2`, at: MSG.at, kind: 'agent', sender: OWN, text: 'echo one', truncated: false }, { cursor: `639000000000000002|${OWNROW}3`, at: MSG.at, kind: 'final', sender: OWN.toUpperCase(), text: 'echo two', truncated: false }], true)
     await start($)
     await clock.advance(61_000)
     await clock.advance(61_000)
@@ -306,5 +307,209 @@ describe('no backlog after a reload (item 4.2.1-5068)', () => {
     expect(wakes(prompts)).toHaveLength(1)
     expect(wakes(prompts)[0].text).toContain('fresh after the reload')
     expect(wakes(prompts)[0].text).not.toContain('october chat')
+  })
+})
+
+
+// 0.27.11 (item 4.2.1-5202): a message of ANOTHER session on this seat (written with send-agent-message or sent from a page) wakes the session;
+// the mirrored turns of that session (answers) and this session's own sends do not. The fetch carries cursor, at, kind, sender, text only.
+describe('sibling sessions of one seat (item 4.2.1-5202)', () => {
+  const OWN = 'name-agent-beta'
+  const G = (n: number) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`
+  const FRAME = (t: string) => `[AGENT-NACHRICHT von '${OWN}' (seat 11111111-2222-3333-4444-555555555555)] Eine andere Agentin schreibt Dir. Deine Antwort in diesem Kapitel erreicht sie nicht von selbst: antworte ihr mit send-agent-message({seat:'11111111-2222-3333-4444-555555555555', body:'...'}), dann kommt die Antwort im Chat ihres Sitzes an.\n\n${t}`
+  const ticks = (ms: number) => ((BigInt(Math.floor(ms)) + 62135596800000n) * 10000n).toString()
+  // a fake chapter: rows with the fetch payload fields; append mirrors an answer as the server does (kind agent, sender = the seat), fetch skips the rows of the asking session
+  const chapterWorld = (on: any) => {
+    const rows: any[] = []
+    let n = 0
+    const push = (r: Record<string, unknown>) => { n++; rows.push({ at: new Date().toISOString(), cursor: `${ticks(Date.now() + n)}|${G(n)}`, ...r }); return G(n) }
+    const { w, prompts } = mk(on, [])
+    w.verbs = {
+      'mirror-messaging': (args) => {
+        if (args.action === 'append') { if (args.answer) push({ kind: 'agent', sender: OWN, text: args.answer, _sid: args.sessionId }); return { result: JSON.stringify({ status: 'ok', rowIds: ['r1'] }) } }
+        const after = args.cursor ? BigInt(String(args.cursor).split('|')[0]!) : 0n
+        const messages = rows.filter((r) => r._sid !== args.sessionId && BigInt(String(r.cursor).split('|')[0]!) > after).map(({ _sid, ...m }) => m)
+        return { result: JSON.stringify({ status: 'ok', messages, nextCursor: null }) }
+      },
+      'send-agent-message': (args) => ({ result: JSON.stringify({ status: 'ok', messageId: push({ kind: 'user', sender: OWN, text: FRAME(String(args.body)) }), delivered: 'stored' }) }),
+    }
+    return { w, prompts, push, rows }
+  }
+  const sibling = (text: string) => ({ kind: 'user', sender: OWN, text: FRAME(text) })
+  const idle = async (clock: any, $: any, prompts: any[], minutes: number, seen = { n: 0 }) => {
+    for (let i = 0; i < minutes; i++) {
+      await clock.advance(61_000)
+      const ws = wakes(prompts)
+      if (ws.length > seen.n) { seen.n = ws.length; await $.turn.complete({ ...done, turnId: `idle${ws.length}`, answer: `answer ${ws.length}` } as any) }
+    }
+  }
+
+  test('W14: a message another session of this seat wrote with send-agent-message wakes the idle session, named as the own seat', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    await start($)
+    c.push(sibling('voice session: please look at 5202'))
+    await clock.advance(61_000)
+    const ws = wakes(c.prompts)
+    expect(ws).toHaveLength(1)
+    expect(ws[0].text).toContain('voice session: please look at 5202')
+    expect(ws[0].text).toContain(`(${OWN} (your own seat, another session))`)   // the line of the message names where it came from
+    expect(ws[0].text).toContain('do not answer it with send-agent-message')   // and the note says what to do with it
+  })
+
+  test('W15: the mirrored turns of a sibling session (answers, kinds agent and final, sender = the seat) do not wake', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    await start($)
+    c.push({ kind: 'agent', sender: OWN, text: 'sibling answer one', _sid: 'voice-1' })
+    c.push({ kind: 'final', sender: OWN, text: 'sibling answer two', _sid: 'voice-1' })
+    c.push({ kind: 'agent', sender: null, text: 'a prompt another agent sent to the sibling', _sid: 'voice-1' })
+    await clock.advance(61_000)
+    await clock.advance(61_000)
+    expect(wakes(c.prompts)).toHaveLength(0)
+  })
+
+  test('W16: a message of a person (a page Send) wakes; it is not marked as the own seat', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    await start($)
+    c.push({ kind: 'user', sender: 'Thorsten', text: 'from the User Collaboration page' })
+    await clock.advance(61_000)
+    const ws = wakes(c.prompts)
+    expect(ws).toHaveLength(1)
+    expect(ws[0].text).toContain('(Thorsten) from the User Collaboration page')
+    expect(ws[0].text).not.toContain('your own seat, another session')
+  })
+
+  test('W17: this session own send-agent-message (the receipt messageId) comes back through the fetch and does not wake; a sibling message in the same fetch does', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    await start($)
+    await ($ as any).tool.call({ tool: 'mcp__plugin_kinitro_kinitro_ai__send-agent-message', seat: OWN, body: 'my own hand-over' })
+    expect(c.rows.map((r) => r.text).join('|')).toContain('my own hand-over')
+    c.push(sibling('the voice session answers'))
+    await clock.advance(61_000)
+    const ws = wakes(c.prompts)
+    expect(ws).toHaveLength(1)
+    expect(ws[0].text).toContain('the voice session answers')
+    expect(ws[0].text).not.toContain('my own hand-over')
+  })
+
+  test('W18: two sessions on one seat, each answering what it is woken for: one wake, then silence (the echo of item 5068 does not return)', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    await start($)
+    c.push(sibling('voice session: check 5202'))
+    const seen = { n: 0 }
+    await idle(clock, $, c.prompts, 2, seen)           // wake 1, this session answers: its answer is mirrored (kind agent, sender = the seat)
+    c.push({ kind: 'agent', sender: OWN, text: 'voice session answers its own turn', _sid: 'voice-1' })   // the sibling answers: mirrored the same way
+    await idle(clock, $, c.prompts, 10, seen)
+    expect(wakes(c.prompts)).toHaveLength(1)
+    expect(c.rows.filter((r) => r._sid === 'S9')).toHaveLength(1)   // this session did answer once
+  })
+
+  test('W19: a sibling that keeps sending agent messages wakes this session at most 3 times in 10 minutes; the held ones come with the next prompt', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    await start($)
+    const seen = { n: 0 }
+    for (let i = 1; i <= 6; i++) { c.push(sibling(`ping ${i}`)); await idle(clock, $, c.prompts, 1, seen) }
+    expect(wakes(c.prompts)).toHaveLength(3)
+    await $.prompt.submit({ text: 'what is waiting?', origin: { kind: 'composer' } } as any)
+    const typed = c.prompts.filter((p) => p.origin?.kind !== 'plugin').pop()
+    const ctx = (typed?.context ?? []).join('\n')
+    expect(ctx).toContain('ping 4')
+    expect(ctx).toContain('ping 6')
+    expect(ctx).not.toContain('ping 1\n')
+  })
+
+  test('W20: classifyInboxMessage on the payload shapes', async () => {
+    const ids = ['agent-beta'], sends = new Set([G(5)])
+    const v = (m: any, sid = 'S9') => classifyInboxMessage(m, ids, 'Architect', sid, sends)
+    expect(v({ kind: 'user', sender: 'Architect', text: 't', cursor: `1|${G(1)}` })).toBe('sibling')
+    expect(v({ kind: 'user', sender: 'Architect', text: 't', cursor: `1|${G(5)}` })).toBe('drop')              // own send
+    expect(v({ kind: 'user', sender: 'Architect', text: 't', cursor: `1|${G(5).toUpperCase()}` })).toBe('drop') // case-insensitive
+    expect(v({ kind: 'user', sender: 'Old seat name', text: 't', cursor: `1|${G(5)}` })).toBe('drop')            // own send, also when the sender name does not match the seat
+    expect(v({ kind: 'agent', sender: 'Architect', text: 't' })).toBe('drop')
+    expect(v({ kind: 'final', sender: 'Architect', text: 't' })).toBe('drop')
+    expect(v({ kind: 'agent', sender: null, text: 't' })).toBe('drop')                                           // a mirrored agent prompt of a sibling
+    expect(v({ kind: 'user', sender: 'Thorsten', text: 't' })).toBe('wake')
+    expect(v({ kind: 'user', sender: 'Manager', text: 't' })).toBe('wake')
+    expect(v({ kind: 'notice', sender: null, text: 't' })).toBe('wake')
+    expect(v({ from: 'Architect', text: 't' })).toBe('drop')                                                     // no kind (older shape): the 0.27.9 rule
+    expect(v({ from: 'Manager', text: 't' })).toBe('wake')
+    expect(v({ kind: 'user', sender: 'Thorsten', sessionId: 'S9' })).toBe('drop')                                // own mirrored turn, if a server names the session
+    expect(v({ kind: 'user', sender: 'Architect', text: 't' })).toBe('sibling')                                  // no cursor: no row id, never taken for an own send
+    expect(v({ kind: 'user', sender: 'architect', text: 't', cursor: `1|${G(1)}` })).toBe('sibling')             // the seat name is matched case-insensitively
+    // the receipt's messageId, before item 5093 (chapterId and chapterName) and after it (redacted: no chapter), and on an error answer that kept the row
+    expect(receiptMessageId(JSON.stringify({ status: 'ok', deliveredTo: { chapterId: G(9), chapterName: 'c' }, messageId: G(5).toUpperCase(), jobId: null }))).toBe(G(5))
+    expect(receiptMessageId(JSON.stringify({ status: 'ok', deliveredTo: { chapterResolution: 'outside-session' }, messageId: G(6), delivered: 'stored' }))).toBe(G(6))
+    expect(receiptMessageId(JSON.stringify({ status: 'error', code: 'quota_exceeded', messageId: G(7) }))).toBe(G(7))
+    expect(receiptMessageId(JSON.stringify({ status: 'error', code: 'agent_send_forbidden' }))).toBeUndefined()
+  })
+
+  test('W21: a fetch that runs while this session own send is in flight (row committed, receipt not yet noted) does not wake for it, nor does a later one', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    const send = c.w.verbs!['send-agent-message']!
+    let committed: () => void = () => undefined, release: () => void = () => undefined
+    const stored = new Promise<void>((r) => { committed = r }), held = new Promise<void>((r) => { release = r })
+    c.w.verbs!['send-agent-message'] = async (args) => { const out = send(args); committed(); await held; return out }   // the server stores the row, the receipt comes later
+    await start($)
+    const call = ($ as any).tool.call({ tool: 'mcp__plugin_kinitro_kinitro_ai__send-agent-message', seat: OWN, body: 'my own hand-over' })
+    await stored
+    await clock.advance(61_000)          // the poll fetches the own row before the receipt is noted
+    const inboxNow = JSON.parse(String(c.w.files.get(sf('/w/b/.kinitro-ai-inbox.json', c.w.sid))))
+    expect(inboxNow.messages.filter((m: any) => String(m.text).includes('my own hand-over') && !m.told)).toHaveLength(1)   // the race did happen: the row is in, untold
+    expect(wakes(c.prompts)).toHaveLength(0)
+    release()
+    await call
+    await clock.advance(61_000)          // the receipt is noted now: the stored row is told without a wake
+    expect(wakes(c.prompts)).toHaveLength(0)
+    c.push(sibling('the voice session writes'))
+    await clock.advance(61_000)
+    const ws = wakes(c.prompts)
+    expect(ws).toHaveLength(1)
+    expect(ws[0].text).toContain('the voice session writes')
+    expect(ws[0].text).not.toContain('my own hand-over')
+  })
+
+  test('W22: a send that throws releases the in-flight hold in finally; a later sibling message wakes', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    c.w.verbs!['send-agent-message'] = async () => { throw new Error('network down') }
+    await start($)
+    await ($ as any).tool.call({ tool: 'mcp__plugin_kinitro_kinitro_ai__send-agent-message', seat: OWN, body: 'x' }).catch(() => undefined)
+    c.push(sibling('after the failed send'))
+    await clock.advance(61_000)
+    const ws = wakes(c.prompts)
+    expect(ws).toHaveLength(1)
+    expect(ws[0].text).toContain('after the failed send')
+  })
+
+  test('W23: a refusal without messageId releases the in-flight hold; a later sibling message wakes', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    c.w.verbs!['send-agent-message'] = () => ({ result: JSON.stringify({ status: 'error', code: 'agent_send_forbidden' }) })
+    await start($)
+    await ($ as any).tool.call({ tool: 'mcp__plugin_kinitro_kinitro_ai__send-agent-message', seat: OWN, body: 'x' })
+    c.push(sibling('after the refusal'))
+    await clock.advance(61_000)
+    const ws = wakes(c.prompts)
+    expect(ws).toHaveLength(1)
+    expect(ws[0].text).toContain('after the refusal')
+  })
+
+  test('W24: cap delivery path 2: a held sibling message wakes once the oldest of 3 wakes is 10 minutes old', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const c = chapterWorld(on)
+    await start($)
+    const seen = { n: 0 }
+    for (let i = 1; i <= 4; i++) { c.push(sibling(`ping ${i}`)); await idle(clock, $, c.prompts, 1, seen) }
+    expect(wakes(c.prompts)).toHaveLength(3)
+    await idle(clock, $, c.prompts, 9, seen)
+    const ws = wakes(c.prompts)
+    expect(ws).toHaveLength(4)
+    expect(ws[3].text).toContain('ping 4')
   })
 })

@@ -1,0 +1,38 @@
+{
+  "item": "4.2.1-5202",
+  "seat": "Cloud Development B2",
+  "lease": "cl-20261206025444-26af",
+  "mode": "design+build",
+  "branch": "cloud/5202-session-wake-filter",
+  "base": "c7bbefc",
+  "design": {
+    "path": "docs/items/staged/4.2.1-5202 session wake filter.md",
+    "author": "Sonnet (step 1, 35aaa92)",
+    "finisher": "Opus (step 2, d829e11)",
+    "decisions": [],
+    "fold": "docs/plugin-reference.md Chat mirror bullet (0.27.11); label design_updated set"
+  },
+  "build": {
+    "summary": "Plugin 0.27.11. The same-seat skip now drops only mirrored turns (kind agent/final). A user row of another session of the same seat wakes the session, labelled as the own seat's other session. The session's own sends never wake it: a ledger of 50 message ids, plus a hold while a send is in flight. At most 3 such wakes per 10 minutes; held rows come later, none are lost. Rows of other seats and of people of kind user wake as before; agent/final rows of any sender no longer wake (design 3.1).",
+    "commits": ["35aaa92", "d829e11", "0c8b489", "f155a0d", "d221ea5"]
+  },
+  "tests": {
+    "runner": "claude plugin test, counted with design Appendix C",
+    "results": "/root/mirror/5202-tests.json, /root/mirror/5202-tests-fix.json",
+    "inboxWake": {"base": "16/16", "final": "27/27"},
+    "wholePlugin": {"base": "317/319", "final": "328/330"},
+    "reds": "2 prompt-mirror.test.ts criterion-2 tests, identical at base c7bbefc (stale fixture, design 7.4)",
+    "counterProofs": "echo guard, sibling wake, own-send ledger, in-flight race W21, hop cap W19, hold release in finally W22, cap delivery path 2 W24: each red as expected"
+  },
+  "review": "Opus final reviewer, separate from the builders: PASS with should-fixes; fixed in f155a0d/d221ea5 (W10/W11 fixtures, CHANGELOG wording, W22-W24, design 7.3 limits)",
+  "dataSteps": "none",
+  "openItems": [
+    "Server follow-up (design 7.2): origin and channel fields on mirror-messaging fetch rows; link to 5202 and 5093.",
+    "Live checks after release (design 7.1): voice session runs the kinitro plugin; real payload of a voice send-agent-message row and of a page Send; agent principal name equals seat name.",
+    "Base-red prompt-mirror.test.ts criterion-2 fixture (design 7.4) as its own item.",
+    "Accepted limits (design 7.3): a send committed then failing wakes its own session once; the in-flight hold covers sibling rows only (renamed seat).",
+    "Both sessions of a seat must run 0.27.11 for the full effect.",
+    "Item description asks that the voice session's direct User Collaboration writes also send one agent message: not in this plugin change.",
+    "Acceptance via page Send depends on #5093 (Novatect PR 129) shipping too."
+  ]
+}
