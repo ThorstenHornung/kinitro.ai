@@ -2,6 +2,13 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.27.11 (06.12.2026)
+- MESSAGES OF ANOTHER SESSION ON THE SAME SEAT WAKE THE SESSION (item 4.2.1-5202). Defect of 0.27.9: a message the voice session wrote with `send-agent-message` never woke the terminal session, because the filter dropped every message whose sender is this session's seat name, and such a message carries the seat's principal as sender. The server's fetch has no session id and no platform field, so the rule cannot key on the session.
+- New rule: rows of kind `agent` or `final` (answers and mirrored agent prompts of every session of the seat) never wake. A `user` row written by the own seat wakes, marked "(your own seat, another session)", unless this session sent it itself; the wake text adds a note not to answer such a message with `send-agent-message` to the own seat. Rows of people and of other seats wake as before; a row of the own seat without a kind keeps the 0.27.9 drop.
+- Own-send ledger: the plugin records the `messageId` of the receipt of every `send-agent-message` this session makes (newest 50, in the per-session inbox file) and skips that row when it comes back through the fetch. While a send is in flight, sibling messages are held, so a poll between the server's commit and the receipt cannot wake the session with its own message.
+- Hop cap: at most 3 wakes caused by messages of the seat's other sessions in 10 minutes; held messages are not lost and come with the next prompt or the first free wake.
+- Tests W14 to W21 in inbox-wake.test.ts; W10 and W11 now use the real payload shape (kind and sender).
+
 ## 0.27.10 (01.12.2026)
 - NO OLD BACKLOG AFTER A RELOAD (PO 01.12.2026, item 4.2.1-5068). Live defect on 0.27.8: after `/reload-plugins` the next inbox wake handed the session 50 old chat messages from 20.10.2026. Cause: for a fresh inbox file (the per-session file of 0.27.8 is new after a reload or in a resumed session) the bind time was taken from the session record's start time, which can be weeks old; the first fetch cursor and the bind-time filter then accepted everything since that start.
 - The bind time of a seat is now the moment it is bound in this process, always (the rule stays: only messages after the seat's bind time, with the 30 s clock grace). Tests W12 and W13 in inbox-wake.test.ts: a session started weeks ago with a new inbox file and a server serving an old backlog (also after a reload) gives no wake and no context block; a newer message wakes once.

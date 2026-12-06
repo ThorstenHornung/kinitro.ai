@@ -59,7 +59,7 @@ const FETCH_MS = 60000
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.10'
+const VERSION = '0.27.11'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -1920,7 +1920,7 @@ export function planTurn(pending: PendingPrompt[], turnId: string, answer: strin
     answer: i === pending.length - 1 ? answer : '',
   }))
 }
-type InMsg = { at?: string; from?: string; text: string; raw?: unknown }
+type InMsg = { at?: string; from?: string; text: string; raw?: unknown; id?: string; sib?: boolean }
 let mirrorSent = 0, mirrorDup = 0, lastMirrorTarget = '-', inboxNew = 0, lastFetch = '-'
 let flushing = false, fetching = false
 
@@ -2000,7 +2000,7 @@ async function queueTurn($: any, planned: { turnId: string; prompt: string; prom
 // cursor. A change of seat (a bind, a rebind, an open-domain move) drops the cursor, marks everything already in the file told and sets
 // the bind time to now: a cursor of another seat is never reused, and an old message never comes back (A to B to A included).
 // Every read-modify-write of the file runs under one lock: a slow fetch used to write its stale copy over the told marks of a wake.
-type InboxFile = { cursor?: string; seat?: string; boundAt?: string; messages: (InMsg & { told?: boolean; used?: boolean })[] }
+type InboxFile = { cursor?: string; seat?: string; boundAt?: string; ownSends?: string[]; messages: (InMsg & { told?: boolean; used?: boolean })[] }
 let inboxLock: Promise<unknown> = Promise.resolve()
 function withInbox<T>(fn: () => Promise<T>): Promise<T> { const r = inboxLock.then(fn, fn); inboxLock = r.catch(() => undefined); return r }
 const readInbox = ($: any) => readJson<InboxFile>($, INBOX_FILE, { messages: [] })
@@ -2044,6 +2044,35 @@ export function isOwnSeatMessage(m: any, ownIds: Array<string | undefined | null
 }
 const fromOwnSeat = (m: any) => isOwnSeatMessage(m, [keySeatId, briefing?.agentNodeId], seatName ?? briefing?.agentName)
 
+// 0.27.11 (item 4.2.1-5202): the verdict on one fetched message. The fetch carries cursor, at, kind, sender, text (no session id, no platform).
+export type InboxVerdict = 'wake' | 'sibling' | 'drop'
+export const rowIdOf = (m: any): string | undefined => { const c = typeof m?.cursor === 'string' ? m.cursor : ''; const i = c.indexOf('|'); return i > 0 ? c.slice(i + 1).toLowerCase() : undefined }
+export function classifyInboxMessage(m: any, ownIds: Array<string | undefined | null>, ownName: string | undefined | null, sid: string, sends: ReadonlySet<string>): InboxVerdict {
+  if (sid && m?.sessionId === sid) return 'drop'
+  const kind = String(m?.kind ?? '').toLowerCase()
+  if (kind === 'agent' || kind === 'final') return 'drop'   // an answer or a mirrored agent prompt of a session of this seat: never addressed to this session
+  const id = rowIdOf(m)
+  if (id && sends.has(id)) return 'drop'   // a send of this session, whatever name its sender shows
+  if (!isOwnSeatMessage(m, ownIds, ownName)) return 'wake'
+  return kind === 'user' ? 'sibling' : 'drop'   // own seat: a message (user) of another session wakes; a kind-less row is the 0.27.9 drop
+}
+const SIB_WAKE_MAX = 3, SIB_WAKE_WINDOW_MS = 10 * 60 * 1000
+let sibWakeAt: number[] = [], sibHeldTold = false
+const SIB_LABEL = 'your own seat, another session'
+
+// 0.27.11: the id of a message this session sent with send-agent-message (the receipt's messageId, kept by the server on every answer that
+// stored a row, ok or error, before and after item 5093); its row comes back through this session's own fetch and is skipped. While a send is
+// in flight (its receipt not yet noted), sibling messages are held, so a fetch that runs between the server's commit and this note cannot wake.
+let ownSendsInFlight = 0
+const OWN_SENDS_MAX = 50
+const MESSAGE_ID_RX = /"messageId"\s*:\s*"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"/
+export const receiptMessageId = (text: string): string | undefined => MESSAGE_ID_RX.exec(String(text ?? ''))?.[1]?.toLowerCase()
+async function noteOwnSend($: any, text: string) {
+  const id = receiptMessageId(text)
+  if (!id) return
+  try { await withInbox(async () => { const inbox = await readInbox($); inbox.ownSends = [...(inbox.ownSends ?? []).filter((x) => x !== id), id].slice(-OWN_SENDS_MAX); await writeInbox($, inbox) }) } catch { /* ignore */ }
+}
+
 // new chat messages since the stored cursor (a first fetch without cursor starts from now)
 async function fetchInbox($: any) {
   if (fetching || !domainRef || !(await mirrorEnabled($))) return
@@ -2052,8 +2081,10 @@ async function fetchInbox($: any) {
     let sid = ''
     try { sid = await $.session.id() } catch { /* ignore */ }
     const key0 = inboxSeatKey()
+    let sends = new Set<string>()
     let cursor = await withInbox(async () => {
       const inbox = await readInbox($); if (syncInboxSeat(inbox)) await writeInbox($, inbox)
+      sends = new Set(inbox.ownSends ?? [])
       if (inbox.cursor) return inbox.cursor
       // 0.27.7: the server returns no cursor without one ("from now"): start at the bind time of the seat
       const t = Date.parse(String(inbox.boundAt ?? sessionRecord?.startedAt ?? ''))
@@ -2066,11 +2097,12 @@ async function fetchInbox($: any) {
       if (r?.status && r.status !== 'ok') throw new Error(JSON.stringify(r).slice(0, 200))
       const page = (r?.messages ?? []) as any[]
       for (const m of page) {
-        if (m?.sessionId === sid || m?.platform === MIRROR_PLATFORM && m?.sessionId === sid) continue   // our own mirrored turns
-        if (fromOwnSeat(m)) { ownSeatSkipped++; continue }   // 0.27.9: turns of another session on this same seat never wake this one
+        const verdict = classifyInboxMessage(m, [keySeatId, briefing?.agentNodeId], seatName ?? briefing?.agentName, sid, sends)
+        if (verdict === 'drop') { ownSeatSkipped++; continue }   // 0.27.9/0.27.11: our own turns and the mirrored answers of another session on this seat never wake this one
         const text = String(m?.text ?? m?.body ?? m?.content ?? '').trim()
         if (!text) continue
-        got.push({ at: m?.at ?? m?.createdAt ?? m?.timestamp, from: m?.from ?? m?.sender ?? m?.senderType ?? m?.role, text, raw: undefined })
+        const from = m?.from ?? m?.sender ?? m?.senderType ?? m?.role
+        got.push({ at: m?.at ?? m?.createdAt ?? m?.timestamp, from: verdict === 'sibling' ? `${from} (${SIB_LABEL})` : from, text, raw: undefined, ...(rowIdOf(m) ? { id: rowIdOf(m) } : {}), ...(verdict === 'sibling' ? { sib: true } : {}) })
         inboxNew++
       }
       // 0.27.7: the server sends nextCursor null even with messages; each message carries its own cursor
@@ -2095,12 +2127,16 @@ async function fetchInbox($: any) {
 
 // messages not yet told to the agent; marks them as told. Only messages from the bind time of the current seat on are handed over (old ones are
 // told without a wake and logged once); at most WAKE_MAX are listed (the latest), `total` is the count of all new ones.
-async function takeInbox($: any): Promise<{ shown: InMsg[]; total: number }> {
+async function takeInbox($: any, holdSibling = false): Promise<{ shown: InMsg[]; total: number }> {
   const r = await withInbox(async () => {
     const inbox = await readInbox($)
     const changed = syncInboxSeat(inbox)
-    const fresh = inbox.messages.filter((m) => !m.told)
-    if (!fresh.length) { if (changed) await writeInbox($, inbox); return { cur: [] as InMsg[], old: 0 } }
+    const sends = new Set(inbox.ownSends ?? [])
+    let marked = false
+    for (const m of inbox.messages) if (!m.told && m.id && sends.has(m.id)) { m.told = true; marked = true }   // 0.27.11: a send of this session that was fetched before its receipt was noted
+    const hold = holdSibling || ownSendsInFlight > 0   // 0.27.11: the cap, or an own send whose receipt is not noted yet
+    const fresh = inbox.messages.filter((m) => !m.told && !(hold && m.sib))
+    if (!fresh.length) { if (changed || marked) await writeInbox($, inbox); return { cur: [] as InMsg[], old: 0 } }
     const since = Date.parse(String(inbox.boundAt ?? sessionRecord?.startedAt ?? '')) - BIND_GRACE_MS
     const isOld = (m: InMsg) => { const t = Date.parse(String(m.at)); return Number.isFinite(since) && Number.isFinite(t) && t < since }
     for (const m of fresh) m.told = true
@@ -2117,12 +2153,13 @@ export function inboxLines(msgs: InMsg[]): string {
   return msgs.map((m) => `- ${m.at ? String(m.at).slice(0, 16).replace('T', ' ') + ' ' : ''}${m.from ? '(' + m.from + ') ' : ''}${m.text.slice(0, 2000)}`).join('\n')
 }
 const capNote = (shown: number, total: number) => (total > shown ? ` Only the latest ${shown} are listed; read-chat-tail has the rest.` : '')
+const sibNote = (msgs: InMsg[]) => msgs.some((m) => m.sib) ? ` A message marked (${SIB_LABEL}) was written by another session of your own seat, not by another agent. Act on it here: your answer in this turn reaches the same chat, where that session and the person read it, so do not answer it with send-agent-message to your own seat (whatever its frame says) unless it asks you to hand something over.` : ''
 export function wakeText(msgs: InMsg[], total = msgs.length): string {
-  return `New messages in your kinitro.ai chat (${total}) arrived while this session was idle; the kinitro plugin started this turn for them.${capNote(msgs.length, total)} ` +
+  return `New messages in your kinitro.ai chat (${total}) arrived while this session was idle; the kinitro plugin started this turn for them.${capNote(msgs.length, total)}${sibNote(msgs)} ` +
     `Read them and act on them; answer in your reply where they concern the work (read-chat-tail gives the full text of a long one):\n${inboxLines(msgs)}`
 }
 export function inboxBlock(msgs: InMsg[], total = msgs.length): string {
-  return `New messages in your kinitro.ai chat (${total}), sent there since your last turn.${capNote(msgs.length, total)} Read them and answer in your reply where they concern the work:\n${inboxLines(msgs)}`
+  return `New messages in your kinitro.ai chat (${total}), sent there since your last turn.${capNote(msgs.length, total)}${sibNote(msgs)} Read them and answer in your reply where they concern the work:\n${inboxLines(msgs)}`
 }
 
 // 0.27.1 (item 4.2.1-4945, PO 26.11.2026): new chat messages wake the session. After each inbox fetch, messages not yet told to the
@@ -2133,11 +2170,17 @@ export function inboxBlock(msgs: InMsg[], total = msgs.length): string {
 let wakeQueued = false, wakesSent = 0
 async function wakeOnInbox($: any) {
   if (wakeQueued || (await inertNow($))) return
-  const { shown, total } = await takeInbox($)
+  const now = await nowMs($)
+  sibWakeAt = sibWakeAt.filter((t) => now - t < SIB_WAKE_WINDOW_MS)
+  const hold = sibWakeAt.length >= SIB_WAKE_MAX
+  const { shown, total } = await takeInbox($, hold)
+  if (hold && !sibHeldTold) { sibHeldTold = true; await log($, `inbox wake: ${sibWakeAt.length} wakes by messages of this seat's other sessions within 10 minutes; further ones wait for the next prompt`) }
+  if (!hold) sibHeldTold = false
   if (!shown.length) return
   wakeQueued = true
   try {
     await $.prompt.submit({ text: wakeText(shown, total) })
+    if (shown.some((m) => m.sib)) sibWakeAt.push(now)
     wakesSent++
     await log($, `inbox wake: ${total} new message(s) started a turn`)
   } catch (err: any) {
@@ -3081,11 +3124,17 @@ export const register: Register = (on, opts) => {
     const given = adopted && typeof e.domainRef === 'string' && e.domainRef.startsWith(SESSION_KEY_PREFIX) ? e.domainRef : undefined
     if (given && !key) { await keepKey($, given); legacy = false; key = given }
     if (!key && !legacy && !binding && !KEYLESS_VERBS.has(verb) && (await rebindOnce($))) key = await heldKey($)
-    let r: any = await next(withSession(e, verb, given ?? key))
-    if (r?.isError && !binding && !KEYLESS_VERBS.has(verb) && isKeyRefusal(resultText(r)) && (await rebindOnce($))) {
-      key = await heldKey($)
-      if (key) r = await next(withSession(e, verb, given ?? key))
-    }
+    const isSend = verb === 'send-agent-message'   // 0.27.11 (item 4.2.1-5202): the own-send ledger
+    if (isSend) ownSendsInFlight++
+    let r: any
+    try {
+      r = await next(withSession(e, verb, given ?? key))
+      if (r?.isError && !binding && !KEYLESS_VERBS.has(verb) && isKeyRefusal(resultText(r)) && (await rebindOnce($))) {
+        key = await heldKey($)
+        if (key) r = await next(withSession(e, verb, given ?? key))
+      }
+      if (isSend) await noteOwnSend($, resultText(r))   // any answer that names a messageId, ok or error: the server kept the row
+    } finally { if (isSend) ownSendsInFlight-- }
     const text = resultText(r)
     // R5: a pending key answers sign_in_pending; the model gets the plugin's own result (the link, no server text)
     if (deviceCall && /"code"\s*:\s*"sign_in_pending"/.test(text)) {
