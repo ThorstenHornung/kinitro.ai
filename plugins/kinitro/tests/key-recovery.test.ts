@@ -283,4 +283,20 @@ describe('key recovery keeps the seat (item 4.2.1-5090)', () => {
     expect(st.bindProblem).toBeNull()
     expect(st.details.join('\n')).toContain('band note: -')
   })
+
+  test('K12 (review): a seat refused by ANOTHER domain rolls back and does not block the kept seat\'s key renewal', async ($, on) => {
+    const srv = newSrv(); const w = mk(on, srv)
+    await bindAnalyst($)
+    w.files.set('/u/.kinitro-ai/agent', RETIRED)   // the seat setting names a node gamma does not accept
+    const r = json(await probe($, 'set-domain', { domain: 'gamma' }))
+    expect(JSON.stringify(r)).toContain('Analyst')   // rolled back: the session keeps beta as Analyst
+    expect(srv.opened[srv.opened.length - 1]).toBe(RETIRED)
+    const st = await statusOf($)
+    expect(st.seat).toBe('Analyst')
+    expect(st.bindProblem).toBeNull()
+    expect(st.problems.some((p: any) => /could not start as its seat/.test(p.problem))).toBe(false)
+    srv.minted.length = 0
+    expect((await call($))?.isError).toBeFalsy()
+    expect(srv.opened[srv.opened.length - 1]).toBe(ANALYST)
+  })
 })

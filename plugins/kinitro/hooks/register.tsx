@@ -1689,6 +1689,7 @@ async function rollBack($: any, prev: { briefing?: Briefing; domainRef?: string;
     } catch (err: any) { await log($, `roll back: the seat could not be read back: ${String(err?.message ?? err).slice(0, 200)}`) }
   }
   if (keySeatId) await keepSeatBound($, prev.domainRef, keySeatId)
+  bindProblem = undefined   // 0.27.12 (review): the refused seat was the new domain's; the kept seat is not blocked (its key renews as before)
   try { await update($, currentA, () => prev.domainRef ?? null); await update($, chooserA, () => false) } catch { /* ignore */ }
   await log($, `bind failed: kept ${prev.domainRef} with the seat ${seatName ?? 'unknown'}`)
   return seatName ?? prev.briefing.agentName
