@@ -227,6 +227,14 @@ describe('key recovery keeps the seat (item 4.2.1-5090)', () => {
     expect(srv.minted).toHaveLength(1)
     expect(srv.opened[srv.opened.length - 1]).toBe(ANALYST)
     expect((await statusOf($)).keyRecovery.renewed).toBe(1)
+    // status renews a lost key too, as its very first step (no prompt, no tool call before it): the prompt's own calls (comments, memory) would renew it as well, status alone proves ensureKey
+    await clock.advance(31_000)
+    srv.failOpen = 1; srv.minted.length = 0
+    await call($)   // the renewal fails: the key is gone
+    await clock.advance(6_000)
+    expect(srv.minted).toHaveLength(0)
+    expect((await statusOf($)).keyRecovery.renewed).toBe(2)
+    expect(srv.minted).toHaveLength(1)
   })
 
   test('K9: a forced loss recovers within one call, three times, and the key never leaks', async ($, on) => {
