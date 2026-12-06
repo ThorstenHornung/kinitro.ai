@@ -2,6 +2,12 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.27.12 (06.12.2026)
+- THE RE-BIND KEEPS THE SEAT (item 4.2.1-5090). When the session key is lost and renewed in the session, the new session is opened as the seat the session held in that domain (kept by the host per Claude session, else the loaded briefing's seat), no longer as the seat setting file's or the domain's default seat.
+- A REFUSED SEAT IS A PROBLEM WITH ITS FIX, NEVER THE DEFAULT SEAT. A seat that kinitro.ai refuses (`agent_not_allowed`, for example a retired agent node in `~/.kinitro-ai/agent`) is shown at session start (band note), in `status` and once in the first prompt, each with its fix; the failing tool call answers the same plain text. No fallback to the default seat, and no automatic retry (start timer, prompt wait, prompt compose, re-bind) until you choose a seat, run refresh or set a domain.
+- `seat_unavailable` IS RECOVERED. A key whose seat no longer exists is renewed through the same path, as the same seat; a refusal then ends in the visible problem above. A transport failure of the renewal is retried after 5 s, a server answer after 30 s.
+- RECOVERY AT THE PROMPT AND IN STATUS. A session whose briefing is loaded and whose key is gone gets a new key at the next prompt or at `status`, and `status` reports `session key: renewed n time(s)` (a failed renewal names its reason, not "not signed in"). Tests K1 to K11 in key-recovery.test.ts.
+
 ## 0.27.10 (01.12.2026)
 - NO OLD BACKLOG AFTER A RELOAD (PO 01.12.2026, item 4.2.1-5068). Live defect on 0.27.8: after `/reload-plugins` the next inbox wake handed the session 50 old chat messages from 20.10.2026. Cause: for a fresh inbox file (the per-session file of 0.27.8 is new after a reload or in a resumed session) the bind time was taken from the session record's start time, which can be weeks old; the first fetch cursor and the bind-time filter then accepted everything since that start.
 - The bind time of a seat is now the moment it is bound in this process, always (the rule stays: only messages after the seat's bind time, with the 30 s clock grace). Tests W12 and W13 in inbox-wake.test.ts: a session started weeks ago with a new inbox file and a server serving an old backlog (also after a reload) gives no wake and no context block; a newer message wakes once.

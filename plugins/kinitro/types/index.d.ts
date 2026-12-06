@@ -13,6 +13,7 @@ declare module 'claude-code' {
       startPack: boolean
       contextKey: string
       sessionKey: { sid: string; key: string } | null
+      seatBound: { sid: string; slug: string; id: string } | null
       approval: { sid: string; slug: string; request: string; url: string; domainName: string; agentName: string; expiresAt: string } | null
       secondNotice: boolean
       headless: boolean

@@ -59,7 +59,7 @@ const FETCH_MS = 60000
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.10'
+const VERSION = '0.27.12'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -212,6 +212,7 @@ const startPackA = atom({ plugin: 'kinitro', key: 'startPack' } as const, false)
 const contextKeyA = atom({ plugin: 'kinitro', key: 'contextKey' } as const, '')            // domain + hash of persona/rules the agent last received
 const boundA = atom({ plugin: 'kinitro', key: 'bound' } as const, null as string | null)   // this session's slug, held by the host: survives reloads and a changed working folder
 const sessionKeyA = atom({ plugin: 'kinitro', key: 'sessionKey' } as const, null as { sid: string; key: string } | null)   // 0.24.0: this Claude session's kinitro.ai session key, host-held for this session only
+const seatBoundA = atom({ plugin: 'kinitro', key: 'seatBound' } as const, null as { sid: string; slug: string; id: string } | null)   // 0.27.12 (item 4.2.1-5090): the seat this session works as in its domain, host-held: a re-bind keeps it
 const secondNoticeA = atom({ plugin: 'kinitro', key: 'secondNotice' } as const, false)                // 0.24.0: the second connection was told in this session
 const wakeModeA = atom({ plugin: 'kinitro', key: 'wakeMode' } as const, null as 'on' | 'off' | null)   // 0.26.0 (P2): a background session woken (on) or silenced (off) by the model or the person; host-held, a reload keeps it
 const envSessionA = atom({ plugin: 'kinitro', key: 'envSession' } as const, null as 'prod' | 'test' | null)   // 0.26.0 (P5): the environment chosen for this session (probe action env); null = KINITRO_AI_ENV, else Prod
@@ -242,7 +243,14 @@ const APPROVAL_FALLBACK_MS = 15 * 60 * 1000   // an answer without expiresAt: as
 let pendingApproval: Approval | undefined
 let keyEverHeld = false       // fix round L5: once this session held a key it never falls back to the slug
 let rebindP: Promise<boolean> | undefined
-let lastRebind = 0
+let lastRebind = Number.NEGATIVE_INFINITY
+const REBIND_RETRY_MS = 5000   // 0.27.12: after a transport failure (no server answer) the re-bind may run again after this long
+export type BindProblem = { code: 'agent_not_allowed' | 'seat_unavailable' | 'transport' | 'other'; slug: string; agentId?: string }
+let bindProblem: BindProblem | undefined          // the last failed bind or re-bind, plain; cleared by a successful load and by every person action that binds
+let refusedSeats = new Set<string>()              // agent node ids kinitro.ai refused in this session: never re-used by a re-bind
+let recovery: { at: number; ok: boolean; renewed: number; code?: BindProblem['code'] | 'approval' } | undefined
+const seatFileToldSlugs = new Set<string>()       // the refused seat setting file is logged once per domain and session
+let bindToldKey = ''                              // the seat problem told once in the prompt context: `${sid}|${code}|${agentId}`
 let bindLock: Promise<unknown> = Promise.resolve()
 // 0.26.0 (item 4.2.1-4672, seat choice): the seat (agent node) this session works as. seatName is display only; keySeatId is the agent node id the key's
 // session works as, as far as this module knows (from the open-domain answer). The plugin keeps NO mirror target: the server decides where the chat goes.
@@ -263,11 +271,12 @@ let keyMirror: { sid: string; key: string | null } | undefined
 let stateSid: string | undefined
 function resetSessionKeyState() {
   keyMirror = undefined; legacy = false; keyEverHeld = false; keySlug = undefined; pendingApproval = undefined
-  lastRebind = 0; followSeat = false; reloadDue = false; secondChecked = false
+  lastRebind = Number.NEGATIVE_INFINITY; followSeat = false; reloadDue = false; secondChecked = false
   pathMirror = undefined; signInMirror = undefined; firstDeviceSid = undefined; toolPrefix = undefined; toolSource = undefined
   headlessKnown = undefined; wakeKnown = undefined; envMirror = undefined   // 0.26.0: the host holds them per session
   seatName = undefined; keySeatId = undefined; seatProblem = undefined; seatChoices = []; lastWritten = undefined; dupState = undefined; dupToldSid = undefined; folderToldSid = undefined; refreshedPending = false
   ignoredCacheSeat = ''; seatAskedSid = undefined; legacyCacheSid = ''; legacyOutboxSid = ''
+  bindProblem = undefined; refusedSeats = new Set(); recovery = undefined; bindToldKey = ''; seatFileToldSlugs.clear()
 }
 async function syncSession($: any): Promise<string> {
   let sid = ''
@@ -294,6 +303,21 @@ async function keepKey($: any, key: string | null) {
   try { await update($, sessionKeyA, () => (key ? { sid, key } : null)) } catch { /* ignore */ }
 }
 
+async function keepSeatBound($: any, slug: string, id: string | undefined) {
+  if (!id) return
+  const sid = await syncSession($)
+  try { await update($, seatBoundA, () => ({ sid, slug, id })) } catch { /* ignore */ }
+}
+// D2: the seat a re-open of `slug` uses: the seat this session held there, never one kinitro.ai refused in this session
+async function recoverySeat($: any, slug: string): Promise<string | undefined> {
+  let v: { sid: string; slug: string; id: string } | null = null
+  try { v = await read($, seatBoundA) } catch { /* ignore */ }
+  const held = v && v.sid === (await syncSession($)) && v.slug === slug ? v.id : undefined
+  const id = held ?? (briefing && briefing.domainRef === slug ? briefing.agentNodeId : undefined)
+  return id && !refusedSeats.has(id) ? id : undefined
+}
+const bindBlocked = () => bindProblem?.code === 'agent_not_allowed' || bindProblem?.code === 'seat_unavailable'
+
 /** The session key of an open-domain answer, or undefined. */
 export function sessionKeyOf(text: string): string | undefined {
   try { const k = JSON.parse(text)?.sessionKey; return typeof k === 'string' && k.startsWith(SESSION_KEY_PREFIX) ? k : undefined } catch { return undefined }
@@ -316,6 +340,17 @@ export function scrubKey(text: string): string {
 /** A refusal that means: this call has no valid session key (none, a slug in its place, unknown, of another sign-in). */
 export function isKeyRefusal(text: string): boolean {
   return /session_key_required/.test(text) || (/domain_ref_unknown/.test(text) && /session key/i.test(text))
+}
+
+/** 0.27.12: the answer of a key whose seat is gone (kinitro.ai seat_unavailable). */
+export function isSeatGone(text: string): boolean { return /seat_unavailable/.test(text) }
+const needsRecovery = (t: string) => isKeyRefusal(t) || isSeatGone(t)
+/** 0.27.12: what a failed bind or re-bind means, from the error openSession threw. */
+export function bindProblemOf(err: any, slug: string, agentId?: string): BindProblem {
+  const code = err?.answer?.code
+  if (code === 'agent_not_allowed' || code === 'seat_unavailable') return { code, slug, ...(agentId ? { agentId } : {}) }
+  if (!err?.answer && /fetch failed|ECONN|ETIMEDOUT|ENOTFOUND|timed? ?out|network/i.test(String(err?.message ?? err))) return { code: 'transport', slug }
+  return { code: 'other', slug }
 }
 
 // a tool result as text, whatever its shape
@@ -517,6 +552,8 @@ let lastAmbiguity: DomainAmbiguous | undefined
 async function openSession($: any, pick: { slug?: string; id?: string; agent?: string }): Promise<any> {
   return serial(async () => {
     binding = true
+    let agent: string | undefined
+    let innerSet = false
     try {
       const doms = await mcp($, 'list-domains', {})
       const d = pickDomain(doms, pick, pick.id ? undefined : await chosenIdFor($, pick.slug))
@@ -525,9 +562,11 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
       const held = await heldKey($)
       // 0.26.0 (seat choice): an explicit seat (the person's choice, or a seat switch) reopens the SAME key's session with the agent; the seat
       // setting file only decides the first open and never switches a session that already works in the domain
-      const explicit = pick.agent ?? (await seatWishFor($, slug))?.id
+      const wish = await seatWishFor($, slug)
+      const explicit = pick.agent ?? wish?.id
       if (held && keySlug === slug && (!explicit || explicit === keySeatId)) return d
-      const agent = explicit ?? (await seatAgent($))
+      // 0.27.12: a seat chosen by name is opened through the default seat (applySeat moves to it on the same key); the seat setting file is not sent then
+      agent = explicit ?? (wish ? undefined : await seatAgent($))
       // R4: the pending request is reused ({request}); a new {domain} is never sent for the pending slug, and never while
       // checkApproval asks for the same request (no two open-domain calls at once)
       const held0 = await heldApproval($)
@@ -544,6 +583,16 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
           throw new ApprovalNeeded(ap)
         }
         if (pend) await keepApproval($, null)
+        // 0.27.12 (item 4.2.1-5090): a refused or failed bind is a problem with a fix, never silent
+        if (!(err instanceof ApprovalNeeded)) {
+          bindProblem = bindProblemOf(err, slug, agent); innerSet = true
+          if (bindBlocked() && agent) {
+            refusedSeats.add(agent)
+            const v = await read($, seatBoundA).catch(() => null)
+            if (v?.id === agent) await update($, seatBoundA, () => null).catch(() => undefined)
+            if (!explicit && !seatFileToldSlugs.has(slug)) { seatFileToldSlugs.add(slug); await log($, `seat setting ~/${AGENT_FILE} names an agent node that ${slug} does not accept`) }
+          }
+        }
         throw err
       }
       // 0.26.0 (seat choice): choose = a link plus a request: the person picks or approves on the server's page; polled with the request like an approval
@@ -560,8 +609,13 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
       keySlug = key ? slug : undefined
       if (r?.agentNode?.name) seatName = String(r.agentNode.name)   // the seat's name comes from the answer
       keySeatId = r?.agentNode?.id ? String(r.agentNode.id) : agent ?? undefined
-      await log($, key ? `session ${held ? 'now also works in' : 'started in'} ${slug}${agent ? ' at the agent node of the seat setting' : ''}` : `open-domain gave no session key: a server without session keys; the domain goes on every call as before`)
+      if (key) await keepSeatBound($, slug, keySeatId)
+      await log($, key ? `session ${held ? 'now also works in' : 'started in'} ${slug}${agent ? ` as the seat ${seatName ?? agent}` : ''}` : `open-domain gave no session key: a server without session keys; the domain goes on every call as before`)
       return d
+    } catch (err: any) {
+      // 0.27.12: a failure before the open-domain call (list-domains) is classified too; approval and ambiguity are states, not bind problems
+      if (!innerSet && !(err instanceof ApprovalNeeded) && !(err instanceof DomainAmbiguous)) bindProblem = bindProblemOf(err, pick.slug ?? '', agent)
+      throw err
     } finally { binding = false }
   })
 }
@@ -633,20 +687,33 @@ async function rebindOnce($: any): Promise<boolean> {
     return false
   }
   if (binding) return false
+  if (bindBlocked()) return false                       // D1: a refused seat waits for the person; no network
   if (rebindP) return rebindP
-  const now = Date.now()
+  const now = await nowMs($)
   if (now - lastRebind < REBIND_MS) return false
   lastRebind = now
   rebindP = (async () => {
+    let slug: string | undefined
     try {
-      const slug = domainRef ?? (await readDomainFile($))
+      slug = domainRef ?? (await readDomainFile($))
       if (!slug) return false
+      const seat = await recoverySeat($, slug)         // D2: read BEFORE the key is dropped
       await keepKey($, null); keySlug = undefined
-      await openSession($, { slug })
+      await openSession($, { slug, ...(seat ? { agent: seat } : {}) })
       const ok = !!(await heldKey($))
-      await log($, ok ? `re-bound: a new session in ${slug}` : `re-bind in ${slug} gave no session key`)
+      if (ok) { bindProblem = undefined; recovery = { at: now, ok: true, renewed: (recovery?.renewed ?? 0) + 1 } }
+      else recovery = { at: now, ok: false, renewed: recovery?.renewed ?? 0, code: 'other' }
+      await log($, ok ? `re-bound: a new session in ${slug} as the seat ${seatName ?? seat ?? 'default'}` : `re-bind in ${slug} gave no session key`)
       return ok
-    } catch (err: any) { await log($, `re-bind failed: ${String(err?.message ?? err).slice(0, 300)}`); return false }
+    } catch (err: any) {
+      const approval = err instanceof ApprovalNeeded
+      const code = approval ? 'approval' : (bindProblem?.code ?? 'other')
+      recovery = { at: now, ok: false, renewed: recovery?.renewed ?? 0, code }
+      if (code === 'transport') lastRebind = now - REBIND_MS + REBIND_RETRY_MS   // no server answer: try again after 5 s
+      if (bindBlocked() && slug) await noteBindProblem($, slug)
+      await log($, `re-bind failed: ${code}${approval ? '' : ` (${String(err?.message ?? err).slice(0, 200)})`}`)
+      return false
+    }
     finally { rebindP = undefined }
   })()
   return rebindP
@@ -1338,7 +1405,7 @@ async function mcp($: any, tool: string, args0: Record<string, unknown>) {
     return given !== undefined ? { ...rest, domainRef: given } : rest
   }
   let out = await mcpOnce($, tool, await callArgs())
-  if (out.isError && !binding && !KEYLESS_VERBS.has(tool) && isKeyRefusal(out.text) && (await rebindOnce($))) out = await mcpOnce($, tool, await callArgs())
+  if (out.isError && !binding && !KEYLESS_VERBS.has(tool) && needsRecovery(out.text) && (await rebindOnce($))) out = await mcpOnce($, tool, await callArgs())
   if (out.isError) {
     const err: any = new Error(`${tool}: ${out.text.slice(0, 300)}`)
     try { err.answer = JSON.parse(out.text) } catch { /* not JSON */ }
@@ -1563,7 +1630,7 @@ async function bindDomain($: any, slug: string): Promise<BindResult> {
   // Unreleased (item 4.2.1-4831): what was bound before; a failed bind restores it instead of leaving the session without a briefing
   const prev = { briefing, domainRef, keySlug, seatName, keySeatId }
   await writeDomainFiles($, slug)
-  briefing = undefined; needsDomain = undefined; domainRef = undefined
+  briefing = undefined; needsDomain = undefined; domainRef = undefined; bindProblem = undefined
   await writeState($)
   lastAmbiguity = undefined
   await loadBriefing($)
@@ -1585,7 +1652,7 @@ async function bindDomain($: any, slug: string): Promise<BindResult> {
   await update($, currentA, () => (ok ? slug : null))
   await update($, chooserA, () => !ok)
   // 0.24.1: the band never shows the server's text (criterion 2); the detail is in /kinitro status and the log
-  await update($, bandNoteA, () => (ok ? null : `kinitro.ai could not bind ${slug}. ${coworkSync() ? 'Ask "kinitro status" for details.' : `Run /${VARIANT.command} status for details.`}`))
+  await update($, bandNoteA, () => (ok ? null : bindBlocked() ? bindNoteText(slug) : `kinitro.ai could not bind ${slug}. ${coworkSync() ? 'Ask "kinitro status" for details.' : `Run /${VARIANT.command} status for details.`}`))
   if (!ok) {
     const failed = briefingError
     const kept = prev.briefing ? await rollBack($, prev) : undefined
@@ -1621,6 +1688,7 @@ async function rollBack($: any, prev: { briefing?: Briefing; domainRef?: string;
       if (String(seat?.domain?.id) !== oldDomain) { keySlug = undefined; await log($, `roll back: the session works in ${seat?.domain?.name ?? 'another domain'}, not in ${prev.domainRef}`) }
     } catch (err: any) { await log($, `roll back: the seat could not be read back: ${String(err?.message ?? err).slice(0, 200)}`) }
   }
+  if (keySeatId) await keepSeatBound($, prev.domainRef, keySeatId)
   try { await update($, currentA, () => prev.domainRef ?? null); await update($, chooserA, () => false) } catch { /* ignore */ }
   await log($, `bind failed: kept ${prev.domainRef} with the seat ${seatName ?? 'unknown'}`)
   return seatName ?? prev.briefing.agentName
@@ -1637,7 +1705,7 @@ async function loadBriefing($: any) {
     let seat: any
     if (key) {
       try { seat = await mcp($, 'current-seat', {}) } catch (err: any) {
-        if (!isKeyRefusal(String(err?.message ?? err))) throw err
+        if (!needsRecovery(String(err?.message ?? err))) throw err
         await log($, 'the session key was refused: a new session is started'); await keepKey($, null); key = undefined; keySlug = undefined
       }
     }
@@ -1676,7 +1744,8 @@ async function loadBriefing($: any) {
         try { await update($, approvedA, () => approved.map((x: any) => ({ slug: String(x.slug), name: String(x.name) }))); await update($, chooserA, () => true); await update($, currentA, () => null) } catch { /* ignore */ }
         throw new Error(needsDomain)
       }
-      const d = await openSession($, { slug })
+      const keep = await recoverySeat($, slug)   // 0.27.12: a session that held a seat here re-opens as that seat; a first open has none
+      const d = await openSession($, { slug, ...(keep ? { agent: keep } : {}) })
       await owned(slug)
       if (await heldKey($)) { seat = await mcp($, 'current-seat', {}); domainId = seat?.domain?.id ?? d.id; agentId = seat?.agentNode?.id ?? d.defaultAgentNodeId }
       else { domainId = d.id; agentId = d.defaultAgentNodeId }   // a server without session keys
@@ -1713,7 +1782,8 @@ async function loadBriefing($: any) {
     const raw = Object.entries(sections).map(([k, v]) => `## ${k}\n${v}`).join('\n\n')
     briefing = { raw, sections, code: agentCode, loadedAt: new Date().toISOString(), source: 'kinitro.ai', domainCode, agentCode, domainRef, domainName: dom?.name, agentName: agent?.name, layers: layers.join(', '), agentNodeId: String(agentId), domainId: String(domainId) }
     keySeatId = String(agentId)
-    briefingError = undefined
+    if (domainRef && (await heldKey($))) await keepSeatBound($, domainRef, keySeatId)
+    briefingError = undefined; bindProblem = undefined
     seatName = agent?.name ?? seatName
     await clearStaleNote($)   // 0.26.1: a later successful binding removes the note of an earlier failure
     try { await update($, currentA, () => domainRef ?? '') } catch { /* ignore */ }
@@ -1721,7 +1791,8 @@ async function loadBriefing($: any) {
     await noteInboxSeat($)
     await log($, `briefing loaded for domain ${domainCode} / agent ${agentCode} via ${route}: ${raw.length} chars, layers ${briefing.layers}`)
   } catch (err: any) {
-    briefingError = scrubKey(String(err?.message ?? err))
+    // 0.27.12: a refused seat is shown plain, with its fix; the log keeps the scrubbed raw message
+    briefingError = bindBlocked() ? SEAT_PROBLEM(bindProblem!.slug) : scrubKey(String(err?.message ?? err))
     // R1: an approval is a state, not a failure; logged once per request
     lastAmbiguity = err instanceof DomainAmbiguous ? err : undefined
     if (err instanceof ApprovalNeeded) {
@@ -1729,10 +1800,18 @@ async function loadBriefing($: any) {
       const a = err.approval
       try { await update($, chooserA, () => true); await update($, bandNoteA, () => null) } catch { /* ignore */ }
       if (lastApprovalLogged !== a.request) { lastApprovalLogged = a.request; await log($, `approval needed for ${a.slug} (request ${a.request.slice(0, 8)})`) }
-    } else await log($, `briefing FAILED: ${briefingError}`)
+    } else {
+      if (bindBlocked() && !(err instanceof DomainAmbiguous)) await noteBindProblem($, bindProblem!.slug)
+      await log($, `briefing FAILED: ${scrubKey(String(err?.message ?? err))}`)
+    }
   }
 }
 let lastApprovalLogged = ''
+// 0.27.12 (item 4.2.1-5090): the band note of a refused seat; it matches STALE_NOTE_RX, so a later successful load clears it
+const bindNoteText = (slug: string) => `kinitro.ai could not bind ${slug} as its seat. ${coworkSync() ? 'Ask "kinitro status" for details.' : `Run /${VARIANT.command} status for details.`}`
+async function noteBindProblem($: any, slug: string) {
+  try { await update($, bandNoteA, () => bindNoteText(slug)) } catch { /* ignore */ }
+}
 // 0.26.1: the band notes of a failed binding, refresh or sign-in are history once the seat's briefing loaded
 const STALE_NOTE_RX = /^(kinitro\.ai could not bind |Refresh failed:|kinitro\.ai sign-in failed)/
 async function clearStaleNote($: any) {
@@ -1742,7 +1821,7 @@ async function clearStaleNote($: any) {
 // the connector may not be up yet at session start: retry lazily; never while an approval is pending (0.24.1: the next
 // prompt and the person's confirmation look again)
 async function ensureBriefing($: any) {
-  if (!briefing && !needsDomain && Date.now() - lastLoadTry > RETRY_MS && !(await heldApproval($))) await loadBriefing($)
+  if (!briefing && !needsDomain && !bindBlocked() && Date.now() - lastLoadTry > RETRY_MS && !(await heldApproval($))) await loadBriefing($)
 }
 
 // `ask`: may the seat be asked of the server (current-seat)? Not during the start: the plugin's own tool.call hook waits for the start to end
@@ -1860,6 +1939,7 @@ async function setMirror($: any, enable: boolean) {
 
 // refresh from kinitro.ai once the connector is up (session.start timer)
 async function refreshTick($: any) {
+  if (bindBlocked()) return true   // 0.27.12: a refused seat waits for the person; the start timer stops
   if (briefing?.source === 'kinitro.ai') return true
   if (await signInWaiting($)) return true   // 0.25.0: the device sign-in binds the session itself; no refresh loop
   const cached = briefing
@@ -1873,7 +1953,7 @@ async function waitForBriefing($: any) {
   if (await heldApproval($)) return   // R2: no loadBriefing while an approval is pending
   if (await signInWaiting($)) return  // 0.25.0: nor before the device sign-in is approved
   const until = Date.now() + WAIT_FIRST_MS
-  while (!briefing && !needsDomain && Date.now() < until) {
+  while (!briefing && !needsDomain && !bindBlocked() && Date.now() < until) {
     await loadBriefing($)
     if (!briefing && pendingApproval) break   // 0.24.1: an approval is waited for by the person, not by a loop
     if (!briefing) await $.clock.sleep(1000)
@@ -2260,6 +2340,7 @@ async function statusText($: any): Promise<string> {
     `${markFor(await envNow($))} ${VERSION}`,
     `briefing: ${!briefing && apS ? `pending approval (${apS.slug})` : briefing ? `domain ${briefing.domainCode ?? '?'} / agent ${briefing.agentCode ?? '?'} (${briefing.raw.length} chars, source ${briefing.source}, loaded ${briefing.loadedAt}, route ${route})` : `MISSING (${briefingError})`}`,
     `seat: ${seatName ?? briefing?.agentName ?? '-'}`,
+    ...(recovery ? [`session key: renewed ${recovery.renewed} time(s), last ${clockText(recovery.at)}${recovery.ok ? '' : `, last attempt failed (${recovery.code})`}`] : []),
     `domain: ${domainRef ?? (needsDomain ? 'NOT SET - ' + needsDomain : 'seat-bound connection')} · session home ${homeDir ?? '-'} · record ${recordPath ?? 'none (no user home or session id)'}`,
     await toolsLine($),
     await sessionLine($),
@@ -2754,10 +2835,23 @@ const FIX = {
   domain: { terminal: `Tell me which domain to work in and I choose it.`, desktop: `Tell me which domain to work in and I choose it.`, cowork: 'Tell me which domain to work in and I will choose it.', background: `Call ${PROBE_TOOL} with action set-domain.` },
   approve: { terminal: 'Open the approval link, approve it, then tell me.', desktop: 'Open the approval link, approve it, then tell me.', cowork: 'Open the approval link, approve it, then tell me.', background: 'Approve it on the kinitro.ai page.' },
   load: { terminal: `Run /${VARIANT.command} refresh; if it keeps failing, ask me to choose the domain again.`, desktop: `Run /${VARIANT.command} refresh; if it keeps failing, ask me to choose the domain again.`, cowork: 'Ask me to refresh the instructions; if it keeps failing, ask me to choose the domain again.', background: `Call ${PROBE_TOOL} with action refresh.` },
+  seat: { terminal: `Tell me which seat to work as (/${VARIANT.command} <domain> <seat>), or put the right agent node id in ~/${AGENT_FILE} and run /${VARIANT.command} refresh.`, desktop: `Tell me which seat to work as (/${VARIANT.command} <domain> <seat>), or put the right agent node id in ~/${AGENT_FILE} and run /${VARIANT.command} refresh.`, cowork: 'Tell me which seat to work as and I will choose it.', background: `Call ${PROBE_TOOL} with action set-domain, the domain and the seat.` },
+  keyLost: { terminal: `Run /${VARIANT.command} refresh; if it still fails, ask me to sign in to kinitro.ai again.`, desktop: `Run /${VARIANT.command} refresh; if it still fails, ask me to sign in to kinitro.ai again.`, cowork: 'Ask me to refresh the instructions; if it still fails, ask me to sign in to kinitro.ai again.', background: `Call ${PROBE_TOOL} with action refresh.` },
   mirror: { terminal: `Wait a minute and run /${VARIANT.command} status again; if it stays, run /${VARIANT.command} refresh.`, desktop: `Wait a minute and run /${VARIANT.command} status again; if it stays, run /${VARIANT.command} refresh.`, cowork: 'Wait a minute and ask me for the status again; if it stays, ask me to refresh.', background: `Call ${PROBE_TOOL} with action refresh.` },
 } as const
+// 0.27.12 (item 4.2.1-5090): plain texts of a refused seat and of a lost session key; no agent node id, no key, no server prose
+const SEAT_PROBLEM = (slug: string) => `This session could not start as its seat in ${slug}: kinitro.ai does not accept that agent node there (retired, removed or not a member).`
+const KEY_LOST_PROBLEM = (code: string | undefined) => `The session key was lost and could not be renewed (${code === 'transport' ? 'kinitro.ai could not be reached' : 'kinitro.ai refused it'}).`
 const BROWSER_SIGNIN = 'Sign in through the browser: type /mcp, choose kinitro, press Authenticate and finish the login on the kinitro.ai page, then tell me. A terminal without a browser (SSH): add the email-code server (claude mcp add --transport http -s user kinitro_device https://methos.kinitro.ai/mcp/device), set the sign-in path to device and start a new session.'
 const fixOf = (k: keyof typeof FIX, kind: SurfaceKind) => (envSync() === 'TEST' && (k === 'noTools' || k === 'signIn') ? TEST_ADD : (k === 'noTools' || k === 'signIn') && (kind === 'terminal' || kind === 'desktop') && pathMirror?.path !== 'device' ? BROWSER_SIGNIN : FIX[k][kind])   // 0.26.1: the OAuth path signs in through the browser   // 0.26.1: Test is added by the tester
+
+// 0.27.12 (item 4.2.1-5090, D4): a session whose briefing is loaded and whose key is gone gets a new key at the next prompt or status
+async function ensureKey($: any) {
+  if (!briefing || legacy || binding || needsDomain || bindBlocked()) return
+  if ((await dormantNow($)) || (await inertNow($))) return
+  if ((await heldKey($)) || (await heldApproval($)) || (await heldSignIn($))) return
+  await rebindOnce($)
+}
 
 // 0.26.1: the active environment's connector is missing but the other environment's is listed (live: only the Test connector in a chat, Prod active)
 async function otherEnvOnly($: any, env: Env, kind: SurfaceKind): Promise<Problem | undefined> {
@@ -2777,6 +2871,7 @@ async function copiesNow($: any): Promise<string[]> { await scanCopies($, false)
 
 // the plain-words diagnosis the probe action status returns
 async function diagnose($: any): Promise<Record<string, unknown>> {
+  await ensureKey($)   // 0.27.12 (item 4.2.1-5090, D4): a lost key is renewed at status too
   const sf = await surfaceNow($)
   const env = await envNow($)
   const { prefix, source } = await kinitroTools($)
@@ -2784,14 +2879,17 @@ async function diagnose($: any): Promise<Record<string, unknown>> {
   const mirror = await mirrorEnabled($)
   const copies = await copiesNow($)
   const latest = updateLatest && compareVersions(updateLatest, VERSION) > 0 ? updateLatest : null
+  const keyLost = !key && !si && !ap && !legacy && !bindBlocked() && !!recovery && !recovery.ok && recovery.code !== 'approval'
   const problems: Problem[] = []
   const add = (problem: string, k: keyof typeof FIX) => problems.push({ problem, fix: fixOf(k, sf.kind) })
   if (!source) { const other = await otherEnvOnly($, env, sf.kind); if (other) problems.push(other); else add('The plugin cannot see any kinitro.ai tools in this session.', 'noTools') }
   else if (si) add('The sign-in waits for your approval.', 'approve')
-  else if (!key && !legacy && !ap) add('You are not signed in to kinitro.ai.', 'signIn')
+  else if (!bindBlocked() && !key && !legacy && !ap && !keyLost) add('You are not signed in to kinitro.ai.', 'signIn')
+  if (keyLost) add(KEY_LOST_PROBLEM(recovery!.code), 'keyLost')   // 0.27.12: a failed renewal explains the missing key; "not signed in" would send the person to a sign-in that cannot help
+  if (bindBlocked() && !si) add(SEAT_PROBLEM(bindProblem!.slug), 'seat')   // 0.27.12: the refused seat explains the missing key and the missing briefing; no sign-in problem beside it
   if (ap) add(`${ap.domainName} waits for your approval.`, 'approve')
   else if (needsDomain) add('No domain is chosen for this session.', 'domain')
-  else if (!briefing && briefingError && source && key) add(`The seat's instructions could not be loaded (${briefingError.replace(/\s+/g, ' ').slice(0, 120)}).`, 'load')
+  else if (!briefing && briefingError && source && key && !bindBlocked()) add(`The seat's instructions could not be loaded (${briefingError.replace(/\s+/g, ' ').slice(0, 120)}).`, 'load')
   if (mirror && lastMirrorError) add(`Your chat does not reach the kinitro.ai chat (${lastMirrorError.slice(0, 120)}).`, 'mirror')
   if (copies.length) problems.push({ problem: `Another kinitro.ai plugin is active in this session (${copies.join(', ')})${dupState?.higher ? '; it is newer, so this copy stays silent' : ''}.`, fix: `Remove it: ${removeSteps(sf.kind)}.` })
   return {
@@ -2799,6 +2897,7 @@ async function diagnose($: any): Promise<Record<string, unknown>> {
     connection: { kind: source === 'connector-adopted' ? 'account connector' : source === 'bundled' ? 'bundled' : source ? SOURCE_LABEL[source] : 'none', prefix: prefix ?? null },
     signedIn: key ? 'yes' : si ? 'pending' : 'no', keyHeld: key,
     domain: briefing?.domainName ?? domainRef ?? null, seat: seatName ?? briefing?.agentName ?? null,
+    keyRecovery: recovery ? { renewed: recovery.renewed, lastAt: new Date(recovery.at).toISOString(), failed: !recovery.ok } : null, bindProblem: bindProblem?.code ?? null,
     mirror: { on: mirror, lastSentAt: lastMirrorAt ?? null, lastError: lastMirrorError ?? null },
     briefingLoadedAt: briefing?.loadedAt ?? null,
     duplicates: copies, updateAvailable: latest, ...(latest ? { updateStep: updateNotice(latest, VERSION, UPDATE_BASE, sf.kind) } : {}),
@@ -3000,7 +3099,8 @@ async function switchEnv($: any, env: Env): Promise<string> {
     await keepApproval($, null); await keepSignIn($, null)
     briefing = undefined; domainRef = undefined; needsDomain = undefined; briefingError = undefined; followSeat = false; reloadDue = false
     toolPrefix = undefined; toolSource = undefined; seconds = []; deviceServerName = undefined; firstDeviceSid = undefined; lastSignInFailure = undefined
-    try { await update($, currentA, () => null); await update($, chooserA, () => true); await update($, approvedA, () => []); await update($, boundA, () => null); await update($, bandNoteA, () => null); await update($, contextKeyA, () => '') } catch { /* ignore */ }
+    bindProblem = undefined; refusedSeats = new Set(); recovery = undefined
+    try { await update($, seatBoundA, () => null); await update($, currentA, () => null); await update($, chooserA, () => true); await update($, approvedA, () => []); await update($, boundA, () => null); await update($, bandNoteA, () => null); await update($, contextKeyA, () => '') } catch { /* ignore */ }
     await sessionHome($)
     if (recordPath && sessionRecord) { sessionRecord = { ...sessionRecord, domain: null, updatedAt: new Date().toISOString() }; try { await $.fs.write(recordPath, JSON.stringify(sessionRecord)) } catch { /* ignore */ } }
     try { await writeSession($, CACHE_FILE, '{}') } catch { /* ignore */ }   // the briefing cache of the other environment
@@ -3082,10 +3182,12 @@ export const register: Register = (on, opts) => {
     if (given && !key) { await keepKey($, given); legacy = false; key = given }
     if (!key && !legacy && !binding && !KEYLESS_VERBS.has(verb) && (await rebindOnce($))) key = await heldKey($)
     let r: any = await next(withSession(e, verb, given ?? key))
-    if (r?.isError && !binding && !KEYLESS_VERBS.has(verb) && isKeyRefusal(resultText(r)) && (await rebindOnce($))) {
+    if (r?.isError && !binding && !KEYLESS_VERBS.has(verb) && needsRecovery(resultText(r)) && (await rebindOnce($))) {
       key = await heldKey($)
       if (key) r = await next(withSession(e, verb, given ?? key))
     }
+    // 0.27.12 (item 4.2.1-5090): a refused seat is answered plainly at the failing call, not with the server's "Disconnect and connect again"
+    if (r?.isError && bindBlocked() && needsRecovery(resultText(r))) r = { result: JSON.stringify({ status: 'error', code: bindProblem!.code, message: `${SEAT_PROBLEM(bindProblem!.slug)} ${fixOf('seat', (await surfaceNow($)).kind)}` }), isError: true }
     const text = resultText(r)
     // R5: a pending key answers sign_in_pending; the model gets the plugin's own result (the link, no server text)
     if (deviceCall && /"code"\s*:\s*"sign_in_pending"/.test(text)) {
@@ -3229,7 +3331,7 @@ export const register: Register = (on, opts) => {
       return { result: JSON.stringify(confirmation(slug, r)) }
     }
     if (action === 'refresh') {   // 0.26.0 (P9): alias of reload; the start-moment briefing is re-read and injected once at the next prompt
-      needsDomain = undefined
+      needsDomain = undefined; bindProblem = undefined
       const kept = briefing
       await loadBriefing($)
       if (!briefing) { briefing = kept; return { result: JSON.stringify({ status: 'error', message: scrubKey(`The instructions could not be refreshed${briefingError ? `: ${briefingError.slice(0, 160)}` : ''}.`) }) } }
@@ -3243,7 +3345,7 @@ export const register: Register = (on, opts) => {
       return { result: JSON.stringify({ status: 'ok', follow: enable, message: enable ? 'The browser pane now opens what the agent writes.' : 'The browser pane no longer follows what the agent writes.' }) }
     }
     if (action === 'status') return { result: JSON.stringify({ ...(await diagnose($)), details: (await statusText($)).split('\n') }) }
-    if (action === 'reload') { needsDomain = undefined; await loadBriefing($) }
+    if (action === 'reload') { needsDomain = undefined; bindProblem = undefined; await loadBriefing($) }
     if (action === 'test-mode') { const enable = String(e.value ?? 'on') !== 'off'; await update($, testModeA, () => enable); await log($, `test mode ${enable ? 'on' : 'off'}`) }
     if (action === 'mirror') await setMirror($, String(e.value ?? 'on') !== 'off')
     if (action === 'arm-test') { testArmed = true; await writeState($) }
@@ -3319,7 +3421,7 @@ export const register: Register = (on, opts) => {
         if (codeTyped) signInBlocks.push(CODE_TYPED)
       }
     }
-    if (!briefing) await waitForBriefing($)
+    if (!briefing) await waitForBriefing($); else await ensureKey($)
     // R2: each user turn looks at a pending approval again, in the background (the hot path awaits no network call)
     const apNow = await heldApproval($)
     if (apNow) checkApproval($)
@@ -3397,6 +3499,15 @@ export const register: Register = (on, opts) => {
         injected.push('Second connection')
         await update($, secondNoticeA, () => true)
         await log($, `second kinitro.ai connection told: ${others.join(', ')}`)
+      }
+    }
+    // 0.27.12 (item 4.2.1-5090): a refused seat is told once per problem, with its fix
+    if (!(e as any).agentId && bindBlocked()) {
+      const told = `${await syncSession($)}|${bindProblem!.code}|${bindProblem!.agentId ?? ''}`
+      if (told !== bindToldKey) {
+        blocks.push(`Tell the user once, in this sentence: "${SEAT_PROBLEM(bindProblem!.slug)} ${fixOf('seat', surf.kind)}"`)
+        injected.push('Seat bind problem')
+        bindToldKey = told
       }
     }
     if (signInBlocks.length) { blocks.push(...signInBlocks); injected.push(codeTyped ? 'Sign-in pending, code typed' : signInBlocks[0] === EMAIL_ASK ? 'Sign-in email' : 'Sign-in pending') }
