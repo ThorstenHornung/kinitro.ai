@@ -59,7 +59,7 @@ const FETCH_MS = 60000
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.12'
+const VERSION = '0.27.13'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -2001,7 +2001,7 @@ export function planTurn(pending: PendingPrompt[], turnId: string, answer: strin
     answer: i === pending.length - 1 ? answer : '',
   }))
 }
-type InMsg = { at?: string; from?: string; text: string; raw?: unknown; id?: string; sib?: boolean }
+type InMsg = { at?: string; from?: string; text: string; raw?: unknown; id?: string; sib?: boolean; trunc?: boolean; chap?: string }
 let mirrorSent = 0, mirrorDup = 0, lastMirrorTarget = '-', inboxNew = 0, lastFetch = '-'
 let flushing = false, fetching = false
 
@@ -2183,7 +2183,7 @@ async function fetchInbox($: any) {
         const text = String(m?.text ?? m?.body ?? m?.content ?? '').trim()
         if (!text) continue
         const from = m?.from ?? m?.sender ?? m?.senderType ?? m?.role
-        got.push({ at: m?.at ?? m?.createdAt ?? m?.timestamp, from: verdict === 'sibling' ? `${from} (${SIB_LABEL})` : from, text, raw: undefined, ...(rowIdOf(m) ? { id: rowIdOf(m) } : {}), ...(verdict === 'sibling' ? { sib: true } : {}) })
+        got.push({ at: m?.at ?? m?.createdAt ?? m?.timestamp, from: verdict === 'sibling' ? `${from} (${SIB_LABEL})` : from, text, raw: undefined, ...(rowIdOf(m) ? { id: rowIdOf(m) } : {}), ...(verdict === 'sibling' ? { sib: true } : {}), ...(m?.truncated === true ? { trunc: true } : {}), ...(typeof r?.target?.chapterNodeId === 'string' && r.target.chapterNodeId ? { chap: r.target.chapterNodeId } : {}) })
         inboxNew++
       }
       // 0.27.7: the server sends nextCursor null even with messages; each message carries its own cursor
@@ -2230,17 +2230,36 @@ async function takeInbox($: any, holdSibling = false): Promise<{ shown: InMsg[];
 }
 
 // the inbox messages as the agent reads them (the context block of a typed prompt and the text of a wake prompt)
+// 0.27.13 (PO 07.12.2026): the notice told the agent to answer in its reply and to read a cut-off message with read-chat-tail; both are false.
+// A reply typed in a wake turn never reaches another agent (only send-agent-message does), and read-chat-tail without chatNodeId answers
+// chat_no_active_chapter there. The server frames a message from another agent with a German first line, "[AGENT-NACHRICHT von '<name>'
+// (seat <guid>)] ..." (AgentMessagingToolService.BuildMessageFrame); the notice shows it in English, with the sender's id when the frame has one.
+const FRAME_RX = /^\[AGENT-NACHRICHT von '[^']*'(?: \(seat ([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\))?\][^\n]*(?:\n+|$)/
+const LINE_MAX = 2000
+const q = (o: Record<string, unknown>) => JSON.stringify(o)
 export function inboxLines(msgs: InMsg[]): string {
-  return msgs.map((m) => `- ${m.at ? String(m.at).slice(0, 16).replace('T', ' ') + ' ' : ''}${m.from ? '(' + m.from + ') ' : ''}${m.text.slice(0, 2000)}`).join('\n')
+  return msgs.map((m) => {
+    const fr = FRAME_RX.exec(m.text)
+    const body = fr ? m.text.slice(fr[0].length) : m.text
+    const cut = m.trunc === true || body.length > LINE_MAX
+    const sender = fr ? `[from another agent; sender domain id ${fr[1] ? fr[1].toLowerCase() : 'not in the message, list-agents names it'}] ` : ''
+    const full = !cut ? '' : m.id ? ` [cut off; full text: load-node-content(${q({ contentId: m.id })})]` : m.chap ? ` [cut off; full text: read-chat-tail(${q({ chatNodeId: m.chap, count: 5 })})]` : ' [cut off]'
+    return `- ${m.at ? String(m.at).slice(0, 16).replace('T', ' ') + ' ' : ''}${m.from ? '(' + m.from + ') ' : ''}${sender}${body.slice(0, LINE_MAX)}${full}`
+  }).join('\n')
 }
-const capNote = (shown: number, total: number) => (total > shown ? ` Only the latest ${shown} are listed; read-chat-tail has the rest.` : '')
+const capNote = (msgs: InMsg[], total: number) => {
+  if (total <= msgs.length) return ''
+  const chap = msgs.find((m) => m.chap)?.chap
+  return ` Only the latest ${msgs.length} are listed.${chap ? ` The older ones: read-chat-tail(${q({ chatNodeId: chap, count: Math.min(100, total * 2) })}).` : ' The older ones: read-chat-tail with chatNodeId set to your chat chapter id (without it the call fails here).'}`
+}
+const replyNote = (msgs: InMsg[]) => msgs.some((m) => !m.sib) ? ` A reply typed in this turn does not reach the sender of a message from another agent. Answer each such message with send-agent-message, domain = the sender's domain id (on its line).` : ''
 const sibNote = (msgs: InMsg[]) => msgs.some((m) => m.sib) ? ` A message marked (${SIB_LABEL}) was written by another session of your own seat, not by another agent. Act on it here: your answer in this turn reaches the same chat, where that session and the person read it, so do not answer it with send-agent-message to your own seat (whatever its frame says) unless it asks you to hand something over.` : ''
 export function wakeText(msgs: InMsg[], total = msgs.length): string {
-  return `New messages in your kinitro.ai chat (${total}) arrived while this session was idle; the kinitro plugin started this turn for them.${capNote(msgs.length, total)}${sibNote(msgs)} ` +
-    `Read them and act on them; answer in your reply where they concern the work (read-chat-tail gives the full text of a long one):\n${inboxLines(msgs)}`
+  return `New messages in your kinitro.ai chat (${total}) arrived while this session was idle; the kinitro plugin started this turn for them.${capNote(msgs, total)}${replyNote(msgs)}${sibNote(msgs)} ` +
+    `Read them and act on them:\n${inboxLines(msgs)}`
 }
 export function inboxBlock(msgs: InMsg[], total = msgs.length): string {
-  return `New messages in your kinitro.ai chat (${total}), sent there since your last turn.${capNote(msgs.length, total)}${sibNote(msgs)} Read them and answer in your reply where they concern the work:\n${inboxLines(msgs)}`
+  return `New messages in your kinitro.ai chat (${total}), sent there since your last turn.${capNote(msgs, total)}${replyNote(msgs)}${sibNote(msgs)} Read them and act on them where they concern the work:\n${inboxLines(msgs)}`
 }
 
 // 0.27.1 (item 4.2.1-4945, PO 26.11.2026): new chat messages wake the session. After each inbox fetch, messages not yet told to the
