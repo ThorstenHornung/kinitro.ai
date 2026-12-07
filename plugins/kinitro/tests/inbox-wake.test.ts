@@ -610,4 +610,30 @@ describe('inbox wake health (item 4.2.1-5287)', () => {
     await clock.advance(61_000)
     expect(fetches(w)).toBeGreaterThanOrEqual(2)
   })
+  test('W30 (N1): a session that turns the mirror back on after 4 minutes does not show a stopped wake: the timer was alive, only the guard skipped the fetch', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { seen } = mkH(on, { surfaces: ['terminal'] })
+    await start($)
+    await probe($, 'mirror', { value: 'off' })
+    for (let i = 0; i < 4; i++) await clock.advance(61_000)
+    await typed($)
+    expect(ctxOf(seen)).not.toContain('inbox wake stopped')   // N6: mirror off is `off`, not stopped
+    expect(JSON.parse(await probe($, 'status')).inboxWake.state).toBe('off')
+    await probe($, 'mirror', { value: 'on' })
+    await typed($)
+    expect(ctxOf(seen)).not.toContain('inbox wake stopped')
+    expect(JSON.parse(await probe($, 'status')).inboxWake.state).toBe('ok')
+  })
+
+  test('W31 (N2): after /clear (new session id, no session.start) the module timer still beats: no "no timer in this session"', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { w, seen } = mkH(on, { surfaces: ['terminal'] })
+    await start($)
+    await clock.advance(61_000)
+    w.sid = 'H5287-clear'
+    await typed($)
+    for (let i = 0; i < 4; i++) await clock.advance(61_000)
+    await typed($)
+    expect(ctxOf(seen)).not.toContain('inbox wake stopped')
+  })
 })

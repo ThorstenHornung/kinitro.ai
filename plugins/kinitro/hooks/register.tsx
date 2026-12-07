@@ -2193,7 +2193,9 @@ async function noteOwnSend($: any, text: string) {
 
 // new chat messages since the stored cursor (a first fetch without cursor starts from now)
 async function fetchInbox($: any, beat = false): Promise<boolean> {
-  if (fetching || !domainRef || !(await mirrorEnabled($))) return false
+  if (fetching) return false
+  // 0.27.14 (N1): no domain yet or the mirror off is a skip, not a stall: the timer is alive, so the round counts as a beat and the health ages from it
+  if (!domainRef || !(await mirrorEnabled($))) { if (beat) wakeBeatAt = await nowMs($); return false }
   fetching = true
   try {
     let sid = ''
@@ -3103,7 +3105,7 @@ async function activateSession($: any, full: boolean) {
   await readState($)
   await migrateLegacyOutbox($)
   await loadCache($, false)
-  if (healthSid !== sid) { healthSid = sid; activatedAt = await nowMs($); wakeTimerAt = undefined; wakeBeatAt = undefined; lastWakeError = undefined }
+  if (healthSid !== sid) { healthSid = sid; activatedAt = await nowMs($) }   // N2: /clear gives a new session id and no session.start, while the module timer keeps beating: only the grace restarts
   if (!full) return
   timersSid = sid
   wakeTimerAt = await nowMs($)
