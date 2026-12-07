@@ -117,6 +117,8 @@ Start with `/kinitro status` (plugin mode); it returns plain words and `problems
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
+| Marker line gone mid-session (it showed `[kinitro x.y.z]` before) | the hooks module stopped; nothing in the plugin can say so | `/reload-plugins` restarts it and its 60-second fetch |
+| Marker or status says `inbox wake stopped` | no successful timer fetch for more than 3 min, or no timer in this session | `/reload-plugins`; if it stays, restart with `claude --resume`; `status` names the last error |
 | No marker line, no probe | plugin not installed or off; surface without hooks (web, mobile) | Code: `/plugin` enable it, `/reload-plugins`. Cowork/desktop chat: ask admin or install package, check the account's plugin list. Web/mobile: use the connector (MCP-only mode) |
 | "session key required" (session_key_required) | no domain opened in this session, or the key was lost (new chat, compaction) | Plugin: `/kinitro <domain>` once. MCP-only: call `open-domain` again, keep the key |
 | Sign-in asked again, approval link expired | link lifetime ran out, or pending sign-in was abandoned | `/kinitro sign-in` for a fresh link; approve and enter the code on the page within a few minutes |

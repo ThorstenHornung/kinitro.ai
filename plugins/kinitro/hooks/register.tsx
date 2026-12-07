@@ -56,10 +56,12 @@ const INBOX_FILE = `${F}-inbox.json`     // new chat messages from kinitro.ai, t
 const PROMPTS_FILE = `${F}-prompts.json`   // item 4075: the prompts of the running turn, written at prompt.submit, so a plugin restart or a late turn.complete never loses them
 const BOX_MAX = 200
 const FETCH_MS = 60000
+const STALE_MS = 180000   // 0.27.14 (item 4.2.1-5287): more than 3 minutes without a successful timer fetch = the inbox wake has stopped
+const FETCH_DEADLINE_MS = 30000   // 0.27.14: a fetch call that does not answer is cut after 30 s, so `fetching` is released
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.13'
+const VERSION = '0.27.14'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -2004,6 +2006,41 @@ export function planTurn(pending: PendingPrompt[], turnId: string, answer: strin
 type InMsg = { at?: string; from?: string; text: string; raw?: unknown; id?: string; sib?: boolean; trunc?: boolean; chap?: string }
 let mirrorSent = 0, mirrorDup = 0, lastMirrorTarget = '-', inboxNew = 0, lastFetch = '-'
 let flushing = false, fetching = false
+// 0.27.14 (item 4.2.1-5287): the health of the inbox wake. wakeBeatAt = the last SUCCESSFUL fetch of the timer (a typed prompt's fetch never counts),
+// wakeTimerAt = when this module registered the timer, activatedAt = the first activateSession of this session (the grace of a lazy start).
+let wakeTimerAt: number | undefined, wakeBeatAt: number | undefined, activatedAt: number | undefined, lastWakeError: string | undefined, healthSid: string | undefined
+export type WakeHealthIn = { now: number; active: boolean; offReason?: string; timerAt?: number; beatAt?: number; activatedAt?: number; lastError?: string }
+export type WakeHealth = { state: 'ok' | 'stopped' | 'off'; ageMs?: number; text: string }
+/** Pure: is the inbox wake of this session alive? Fail closed: no timer past the grace, or no beat for more than STALE_MS, is `stopped`. */
+export function wakeHealthOf(i: WakeHealthIn): WakeHealth {
+  if (!i.active) return { state: 'off', text: i.offReason ?? 'not woken on this surface' }
+  const min = (ms: number) => Math.max(1, Math.floor(ms / 60000))
+  if (i.timerAt === undefined) {
+    if (i.activatedAt === undefined) return { state: 'stopped', text: 'no timer in this session' }
+    const age = i.now - i.activatedAt
+    return age > STALE_MS ? { state: 'stopped', ageMs: age, text: 'no timer in this session' } : { state: 'ok', ageMs: age, text: 'ok' }
+  }
+  const ref = i.beatAt ?? i.timerAt, age = i.now - ref
+  return age > STALE_MS ? { state: 'stopped', ageMs: age, text: `no fetch for ${min(age)} min${i.lastError ? `; last error: ${i.lastError}` : ''}` } : { state: 'ok', ageMs: age, text: 'ok' }
+}
+async function wakeHealthNow($: any): Promise<WakeHealth> {
+  const kind = (await surfaceNow($)).kind
+  const on = (await mirrorEnabled($)) && !!domainRef && !(await inertNow($))
+  const off = !(kind === 'terminal' || kind === 'desktop') ? 'not woken on this surface' : !on ? 'mirror off or no domain' : undefined
+  return wakeHealthOf({ now: await nowMs($), active: !off, offReason: off, timerAt: wakeTimerAt, beatAt: wakeBeatAt, activatedAt, lastError: lastWakeError })
+}
+// the marker suffix and the status line of a stopped wake
+const wakeMarkerNote = (h: WakeHealth) => h.state === 'stopped' ? ` · inbox wake stopped (${h.text.replace(/;.*$/, '')})` : ''
+async function wakeRound($: any) {
+  try {
+    await flushOutbox($)
+    await fetchInbox($, true)
+    await wakeOnInbox($)
+  } catch (err: any) {
+    lastWakeError = String(err?.message ?? err).slice(0, 200)
+    try { await log($, `inbox wake round failed: ${lastWakeError}`) } catch { /* nothing more to do */ }
+  }
+}
 
 async function readJson<T>($: any, name: string, empty: T): Promise<T> {
   try { const f = await atKnown($, name); if (f && await $.fs.exists(f)) return JSON.parse(await $.fs.read(f)) as T } catch { /* ignore */ }
@@ -2081,7 +2118,7 @@ async function queueTurn($: any, planned: { turnId: string; prompt: string; prom
 // cursor. A change of seat (a bind, a rebind, an open-domain move) drops the cursor, marks everything already in the file told and sets
 // the bind time to now: a cursor of another seat is never reused, and an old message never comes back (A to B to A included).
 // Every read-modify-write of the file runs under one lock: a slow fetch used to write its stale copy over the told marks of a wake.
-type InboxFile = { cursor?: string; seat?: string; boundAt?: string; ownSends?: string[]; messages: (InMsg & { told?: boolean; used?: boolean })[] }
+type InboxFile = { cursor?: string; beatAt?: string; seat?: string; boundAt?: string; ownSends?: string[]; messages: (InMsg & { told?: boolean; used?: boolean })[] }
 let inboxLock: Promise<unknown> = Promise.resolve()
 function withInbox<T>(fn: () => Promise<T>): Promise<T> { const r = inboxLock.then(fn, fn); inboxLock = r.catch(() => undefined); return r }
 const readInbox = ($: any) => readJson<InboxFile>($, INBOX_FILE, { messages: [] })
@@ -2155,8 +2192,8 @@ async function noteOwnSend($: any, text: string) {
 }
 
 // new chat messages since the stored cursor (a first fetch without cursor starts from now)
-async function fetchInbox($: any) {
-  if (fetching || !domainRef || !(await mirrorEnabled($))) return
+async function fetchInbox($: any, beat = false): Promise<boolean> {
+  if (fetching || !domainRef || !(await mirrorEnabled($))) return false
   fetching = true
   try {
     let sid = ''
@@ -2174,7 +2211,10 @@ async function fetchInbox($: any) {
     const got: InMsg[] = []
     let more = true, rounds = 0
     while (more && rounds++ < 5) {
-      const r = await mcp($, 'mirror-messaging', { action: 'fetch', platform: MIRROR_PLATFORM, sessionId: sid, ...(cursor ? { cursor } : {}), limit: 50 })
+      const call = mcp($, 'mirror-messaging', { action: 'fetch', platform: MIRROR_PLATFORM, sessionId: sid, ...(cursor ? { cursor } : {}), limit: 50 })
+      call.catch(() => undefined)   // an abandoned call may fail later; nobody awaits it then
+      const r: any = await withBudget($, call, FETCH_DEADLINE_MS)
+      if (r === OVER) throw new Error('fetch timeout after 30 s')
       if (r?.status && r.status !== 'ok') throw new Error(JSON.stringify(r).slice(0, 200))
       const page = (r?.messages ?? []) as any[]
       for (const m of page) {
@@ -2197,12 +2237,15 @@ async function fetchInbox($: any) {
       const seen = new Set(inbox.messages.map(msgKey))
       for (const m of got) { const k = msgKey(m); if (!seen.has(k)) { seen.add(k); inbox.messages.push(m) } }
       if (cursor) inbox.cursor = cursor
+      if (beat) inbox.beatAt = new Date().toISOString()   // 0.27.14: evidence for a later incident, not read back
       inbox.messages = inbox.messages.slice(-BOX_MAX)
       await writeInbox($, inbox)
     })
     if (ownSeatSkipped) { await log($, `inbox: ${ownSeatSkipped} message(s) of this session's own seat skipped`); ownSeatSkipped = 0 }
     lastFetch = new Date().toISOString()
-  } catch (err: any) { await log($, `mirror fetch failed: ${String(err?.message ?? err).slice(0, 300)}`) }
+    if (beat) { wakeBeatAt = await nowMs($); lastWakeError = undefined }
+    return true
+  } catch (err: any) { await log($, `mirror fetch failed: ${String(err?.message ?? err).slice(0, 300)}`); if (beat) lastWakeError = String(err?.message ?? err).slice(0, 200); return false }
   finally { fetching = false }
 }
 
@@ -2396,6 +2439,13 @@ function ruleStatusLine(): string {
   return `rule line: ${fmtN(r.text.length)} chars${r.cutFrom ? ` (cut from ${fmtN(r.cutFrom)})` : ''}`
 }
 
+async function wakeStatusLine($: any): Promise<string> {
+  const h = await wakeHealthNow($)
+  const last = wakeBeatAt === undefined ? 'none yet' : `${clockText(wakeBeatAt)} (${Math.round((h.ageMs ?? 0) / 1000)} s ago)`
+  if (h.state === 'off') return `inbox wake: off (${h.text})`
+  if (h.state === 'stopped') return `inbox wake: STOPPED, ${h.text} (last ${wakeBeatAt === undefined ? 'none' : clockText(wakeBeatAt)})`
+  return `inbox wake: ok, last timer fetch ${last}, wakes ${wakesSent}`
+}
 async function statusText($: any): Promise<string> {
   const pct = await contextPercent($)
   const apS = await heldApproval($)   // review F5
@@ -2421,6 +2471,7 @@ async function statusText($: any): Promise<string> {
     `test armed: ${testArmed} · compactions seen: ${compactions} · post-compact pending: ${compactedPending}`,
     `ui comments: ${openComments.length}${commentsTruncated ? '+' : ''} open (last check ${lastCommentCheck}, last told ${commentInjectedAt ? new Date(commentInjectedAt).toISOString() : '-'}${lastCommentError ? ', last error: ' + lastCommentError : ''})`,
     `Chat mirroring: ${(await mirrorEnabled($)) ? 'on' : 'off'}`,
+    await wakeStatusLine($),
     `chat mirror: ${mirrorSent} turns sent, ${mirrorDup} already present, agent ${lastMirrorTarget}${lastMirrorError ? ' · last error: ' + lastMirrorError : ''} · inbox ${inboxNew} new since start, last fetch ${lastFetch} · not mirrored: ${autoSkipped} automatic prompts (answer sent alone), ${inboxSkipped} prompts from the chat`,
   ].join('\n')
 }
@@ -2892,6 +2943,7 @@ export function duplicateNotice(names: string[], kind: SurfaceKind): string {
 }
 
 type Problem = { problem: string; fix: string }
+const WAKE_FIX = 'Run /reload-plugins (it restarts the plugin and its 60-second fetch); if it stays stopped, restart this session with claude --resume.'
 const FIX = {
   signIn: { terminal: `Ask me to sign in to kinitro.ai; I start the email-code sign-in and give you the approval link.`, desktop: `Ask me to sign in to kinitro.ai; I start the email-code sign-in and give you the approval link.`, cowork: COWORK_CONNECT, background: `Call ${PROBE_TOOL} with action sign-in.` },
   noTools: { terminal: `Ask me to sign in to kinitro.ai; if the tools still do not show afterwards, type /reload-plugins.`, desktop: `Ask me to sign in to kinitro.ai; if the tools still do not show afterwards, type /reload-plugins.`, cowork: COWORK_CONNECT, background: `Call ${PROBE_TOOL} with action sign-in.` },
@@ -2900,6 +2952,7 @@ const FIX = {
   load: { terminal: `Run /${VARIANT.command} refresh; if it keeps failing, ask me to choose the domain again.`, desktop: `Run /${VARIANT.command} refresh; if it keeps failing, ask me to choose the domain again.`, cowork: 'Ask me to refresh the instructions; if it keeps failing, ask me to choose the domain again.', background: `Call ${PROBE_TOOL} with action refresh.` },
   seat: { terminal: `Tell me which seat to work as (/${VARIANT.command} <domain> <seat>), or put the right agent node id in ~/${AGENT_FILE} and run /${VARIANT.command} refresh.`, desktop: `Tell me which seat to work as (/${VARIANT.command} <domain> <seat>), or put the right agent node id in ~/${AGENT_FILE} and run /${VARIANT.command} refresh.`, cowork: 'Tell me which seat to work as and I will choose it.', background: `Call ${PROBE_TOOL} with action set-domain, the domain and the seat.` },
   keyLost: { terminal: `Run /${VARIANT.command} refresh; if it still fails, ask me to sign in to kinitro.ai again.`, desktop: `Run /${VARIANT.command} refresh; if it still fails, ask me to sign in to kinitro.ai again.`, cowork: 'Ask me to refresh the instructions; if it still fails, ask me to sign in to kinitro.ai again.', background: `Call ${PROBE_TOOL} with action refresh.` },
+  wake: { terminal: WAKE_FIX, desktop: WAKE_FIX, cowork: WAKE_FIX, background: WAKE_FIX },
   mirror: { terminal: `Wait a minute and run /${VARIANT.command} status again; if it stays, run /${VARIANT.command} refresh.`, desktop: `Wait a minute and run /${VARIANT.command} status again; if it stays, run /${VARIANT.command} refresh.`, cowork: 'Wait a minute and ask me for the status again; if it stays, ask me to refresh.', background: `Call ${PROBE_TOOL} with action refresh.` },
 } as const
 // 0.27.12 (item 4.2.1-5090): plain texts of a refused seat and of a lost session key; no agent node id, no key, no server prose
@@ -2953,6 +3006,8 @@ async function diagnose($: any): Promise<Record<string, unknown>> {
   if (ap) add(`${ap.domainName} waits for your approval.`, 'approve')
   else if (needsDomain) add('No domain is chosen for this session.', 'domain')
   else if (!briefing && briefingError && source && key && !bindBlocked()) add(`The seat's instructions could not be loaded (${briefingError.replace(/\s+/g, ' ').slice(0, 120)}).`, 'load')
+  const wh = await wakeHealthNow($)
+  if (wh.state === 'stopped') add(`The inbox wake has stopped: ${wh.text.replace(/;.*$/, '').replace(/^no fetch for/, 'no message fetch for')}, so a message to your seat does not start a turn.`, 'wake')
   if (mirror && lastMirrorError) add(`Your chat does not reach the kinitro.ai chat (${lastMirrorError.slice(0, 120)}).`, 'mirror')
   if (copies.length) problems.push({ problem: `Another kinitro.ai plugin is active in this session (${copies.join(', ')})${dupState?.higher ? '; it is newer, so this copy stays silent' : ''}.`, fix: `Remove it: ${removeSteps(sf.kind)}.` })
   return {
@@ -2962,6 +3017,7 @@ async function diagnose($: any): Promise<Record<string, unknown>> {
     domain: briefing?.domainName ?? domainRef ?? null, seat: seatName ?? briefing?.agentName ?? null,
     keyRecovery: recovery ? { renewed: recovery.renewed, lastAt: new Date(recovery.at).toISOString(), failed: !recovery.ok } : null, bindProblem: bindProblem?.code ?? null,
     mirror: { on: mirror, lastSentAt: lastMirrorAt ?? null, lastError: lastMirrorError ?? null },
+    inboxWake: { state: wh.state, lastFetchAt: wakeBeatAt === undefined ? null : new Date(wakeBeatAt).toISOString(), ageSeconds: wh.ageMs === undefined ? null : Math.round(wh.ageMs / 1000) },
     briefingLoadedAt: briefing?.loadedAt ?? null,
     duplicates: copies, updateAvailable: latest, ...(latest ? { updateStep: updateNotice(latest, VERSION, UPDATE_BASE, sf.kind) } : {}),
     problems,
@@ -3047,9 +3103,11 @@ async function activateSession($: any, full: boolean) {
   await readState($)
   await migrateLegacyOutbox($)
   await loadCache($, false)
+  if (healthSid !== sid) { healthSid = sid; activatedAt = await nowMs($); wakeTimerAt = undefined; wakeBeatAt = undefined; lastWakeError = undefined }
   if (!full) return
   timersSid = sid
-  $.clock.every(FETCH_MS, () => { flushOutbox($).then(() => fetchInbox($)).then(() => wakeOnInbox($)) })
+  wakeTimerAt = await nowMs($)
+  $.clock.every(FETCH_MS, () => { void wakeRound($) })
   try { await log($, `surfaces: ${JSON.stringify(await $.session.surfaces())}`) } catch (err: any) { await log($, `surfaces failed: ${err?.message ?? err}`) }
   refreshChoices($)
   let tries = 0
@@ -3549,7 +3607,8 @@ export const register: Register = (on, opts) => {
     const statusLine = briefing
       ? [briefing.domainName ?? domainRef, seatShown && seatShown !== (briefing.domainName ?? domainRef) ? seatShown : undefined, `mirror ${(await mirrorEnabled($)) ? 'on' : 'off'}`].filter(Boolean).join(' · ')
       : `briefing ${briefingState}`
-    const blocks: string[] = [surf.band ? `${mark} context ${pct ?? '?'} % · briefing ${briefingState}` : `${mark} ${statusLine} · context ${pct ?? '?'} %`]
+    const wakeNote = wakeMarkerNote(await wakeHealthNow($))   // 0.27.14 (item 4.2.1-5287): a stopped inbox wake is said in the marker, in both forms
+    const blocks: string[] = [surf.band ? `${mark} context ${pct ?? '?'} % · briefing ${briefingState}${wakeNote}` : `${mark} ${statusLine} · context ${pct ?? '?'} %${wakeNote}`]
     const injected: string[] = ['marker']
     // update notice: first prompt only; one line when the download page publishes a newer version
     if (turns === 0 && !(e as any).agentId) { const note = await updateCheck($, surf.kind); if (note) { blocks.push(note); injected.push('Update notice') } }
@@ -3732,7 +3791,7 @@ export const register: Register = (on, opts) => {
   on('session.compact', async ($, e, next) => {
     if (await inertNow($)) return next(e)   // inert: build switched off, or a headless session
     if (e.agentId) return next(e)
-    await log($, `session.compact trigger=${e.trigger} messages=${e.messages.length}`)
+    await log($, `session.compact trigger=${e.trigger} messages=${e.messages?.length ?? '-'}`)
     const keep = sec(S.keep)
     const r: any = await next(keep ? { ...e, instructions: (e.instructions ? e.instructions + '\n\n' : '') + keep } : e)
     if (!r.skip && e.trigger !== 'precompute') {

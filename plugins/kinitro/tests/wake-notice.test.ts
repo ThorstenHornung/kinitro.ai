@@ -3,7 +3,7 @@ import { test } from './kit'
 import { makeWorld, probe } from './world'
 import { wakeText, inboxBlock } from '../hooks/register'
 
-// kinitro 0.27.13 (PO 07.12.2026): the wake notice told the agent that a reply typed in the turn reaches the sender and that read-chat-tail
+// kinitro 0.27.14 (PO 07.12.2026): the wake notice told the agent that a reply typed in the turn reaches the sender and that read-chat-tail
 // gives the full text of a cut-off message; both are false. The server's German frame line is shown in English.
 const ID = '38ffa5bc-c75f-485c-8cda-8391ff4fa4b8'
 const SEAT = '6636988a-0229-485f-bd23-d48beb8c1387'
@@ -11,7 +11,7 @@ const CHAP = '41347d55-b1f9-4d8e-8a42-f34e73b2f365'
 const FRAME = "[AGENT-NACHRICHT von 'external-default'] Eine andere Agentin schreibt Dir. Antworte in diesem Kapitel; Deine Antwort geht an sie zurueck.\n\n"
 const msg = (o: Record<string, unknown> = {}) => ({ at: '2026-12-07T00:16:53Z', from: 'Cloud Development B', text: FRAME + 'hand-over: #5312', id: ID, ...o }) as any
 
-describe('wake notice (0.27.13)', () => {
+describe('wake notice (0.27.14)', () => {
   test('N1: a reply typed in the turn is said not to reach the sender; send-agent-message with the sender domain id is named', async () => {
     for (const t of [wakeText([msg()]), inboxBlock([msg()])]) {
       expect(t).toContain('A reply typed in this turn does not reach the sender')

@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { makeWorld, probe, sf } from './world'
-import { wakeText, isOwnSeatMessage, classifyInboxMessage, receiptMessageId } from '../hooks/register'
+import { wakeText, isOwnSeatMessage, classifyInboxMessage, receiptMessageId, wakeHealthOf } from '../hooks/register'
 
 // Item 4.2.1-4945 (PO 26.11.2026): a message that arrives in the agent's kinitro.ai chat while the Claude Code session is idle starts
 // a turn of its own: after the background inbox fetch, the plugin submits one prompt with every new message. Not while a turn runs,
@@ -511,5 +511,103 @@ describe('sibling sessions of one seat (item 4.2.1-5202)', () => {
     const ws = wakes(c.prompts)
     expect(ws).toHaveLength(4)
     expect(ws[3].text).toContain('ping 4')
+  })
+})
+
+// Item 4.2.1-5287 (plugin 0.27.14): a stopped inbox wake must be visible. The heartbeat is the successful fetch of the 60-second TIMER; a typed
+// prompt's fetch never counts. More than 3 minutes without one, or no timer at all past a 3-minute grace, is "inbox wake stopped".
+describe('inbox wake health (item 4.2.1-5287)', () => {
+  const ctxOf = (seen: string[]) => seen[seen.length - 1]!
+  const mkH = (on: any, o: { surfaces?: string[] } = {}) => {
+    const seen: string[] = []
+    const gate = { fail: false, hang: false, promptWindow: false, hung: false }
+    on('session.surfaces', async () => ({ value: o.surfaces ?? [] }))
+    on('session.turns', async () => ({ value: 1 }))
+    on('turn.complete', async () => ({ text: '' }))
+    on('prompt.submit', async (_$: any, e: any) => { if (e.origin?.kind === 'composer') seen.push((e.context ?? []).join('\n\n')); return { text: e.text } })
+    const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'H5287' })
+    w.verbs = {
+      'mirror-messaging': (args) => {
+        if (args.action !== 'fetch') return { result: JSON.stringify({ status: 'ok', rowIds: ['r1'] }) }
+        if (gate.hang && !gate.hung) { gate.hung = true; return new Promise(() => {}) }
+        if (gate.fail && !gate.promptWindow) return { result: '{"status":"error"}', isError: true }
+        return { result: JSON.stringify({ status: 'ok', messages: [], nextCursor: 'c1' }) }
+      },
+    }
+    return { w, seen, gate }
+  }
+  const typed = async ($: any, gate?: { promptWindow: boolean }) => {
+    if (gate) gate.promptWindow = true
+    try { await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as any) } finally { if (gate) gate.promptWindow = false }
+  }
+  const fetches = (w: any) => w.sent.filter((x: any) => x.verb === 'mirror-messaging' && x.args.action === 'fetch').length
+
+  test('W25: the timer fetch fails for 4 minutes: marker, status details, inboxWake and problems say the inbox wake stopped; the next good timer fetch clears it', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { seen, gate } = mkH(on, { surfaces: ['terminal'] })
+    gate.fail = true
+    await start($)
+    for (let i = 0; i < 4; i++) await clock.advance(61_000)
+    await typed($)
+    expect(ctxOf(seen).split('\n')[0]).toContain('inbox wake stopped (no fetch for 4 min)')
+    const st = JSON.parse(await probe($, 'status'))
+    expect(st.inboxWake.state).toBe('stopped')
+    const pr = (st.problems as Array<{ problem: string; fix: string }>).filter((p) => p.problem.includes('inbox wake has stopped'))
+    expect(pr).toHaveLength(1)
+    expect(pr[0]!.fix).toContain('/reload-plugins')
+    expect((st.details as string[]).some((l) => l.startsWith('inbox wake: STOPPED'))).toBe(true)
+    gate.fail = false
+    await clock.advance(61_000)
+    await typed($)
+    expect(ctxOf(seen)).not.toContain('inbox wake stopped')
+    expect(JSON.parse(await probe($, 'status')).inboxWake.state).toBe('ok')
+  })
+
+  test('W26: a session without session.start has no wake timer: the first prompt is clean, 181 s later the marker says inbox wake stopped (no timer in this session)', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { seen } = mkH(on)
+    await typed($)
+    expect(ctxOf(seen)).not.toContain('inbox wake stopped')
+    await clock.advance(181_000)
+    await typed($)
+    expect(ctxOf(seen).split('\n')[0]).toContain('inbox wake stopped (no timer in this session)')
+  })
+
+  test('W27: wakeHealthOf: 180 s ok, 181 s stopped; timer without beat within grace ok, past it stopped; no timer within grace ok, past it stopped; inactive is off', async () => {
+    const T0 = 1_000_000
+    const base = { active: true, activatedAt: T0, timerAt: T0 }
+    expect(wakeHealthOf({ ...base, now: T0 + 180_000, beatAt: T0 }).state).toBe('ok')
+    expect(wakeHealthOf({ ...base, now: T0 + 181_000, beatAt: T0 }).state).toBe('stopped')
+    expect(wakeHealthOf({ ...base, now: T0 + 181_000, beatAt: T0 }).text).toBe('no fetch for 3 min')
+    expect(wakeHealthOf({ ...base, now: T0 + 180_000 }).state).toBe('ok')
+    expect(wakeHealthOf({ ...base, now: T0 + 181_000 }).state).toBe('stopped')
+    expect(wakeHealthOf({ ...base, now: T0 + 400_000, beatAt: T0 + 350_000 }).state).toBe('ok')
+    const lazy = { active: true, activatedAt: T0 }
+    expect(wakeHealthOf({ ...lazy, now: T0 + 180_000 }).state).toBe('ok')
+    expect(wakeHealthOf({ ...lazy, now: T0 + 181_000 }).state).toBe('stopped')
+    expect(wakeHealthOf({ ...lazy, now: T0 + 181_000 }).text).toBe('no timer in this session')
+    expect(wakeHealthOf({ active: true, now: T0 }).state).toBe('stopped')   // fail closed: no activation time
+    expect(wakeHealthOf({ active: false, offReason: 'not woken on this surface', now: T0 + 9_999_999 })).toEqual({ state: 'off', text: 'not woken on this surface' })
+  })
+
+  test('W28: a prompt-path fetch does not feed the heartbeat', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { seen, gate } = mkH(on, { surfaces: ['terminal'] })
+    gate.fail = true   // the timer fetches fail; only a fetch inside a typed prompt is answered
+    await start($)
+    for (let i = 0; i < 4; i++) { await clock.advance(61_000); await typed($, gate) }
+    expect(ctxOf(seen).split('\n')[0]).toContain('inbox wake stopped')
+  })
+
+  test('W29: a timer fetch that never answers is cut after 30 s and the next tick fetches again', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { w, gate } = mkH(on, { surfaces: ['terminal'] })
+    gate.hang = true
+    await start($)
+    await clock.advance(61_000)
+    expect(fetches(w)).toBe(1)
+    await clock.advance(31_000)
+    await clock.advance(61_000)
+    expect(fetches(w)).toBeGreaterThanOrEqual(2)
   })
 })
