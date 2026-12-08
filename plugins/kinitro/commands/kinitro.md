@@ -39,7 +39,7 @@ Then stop.
 4. **Confirm.** Say the `sayToUser` sentence. Offer in one sentence to open the domain in the built-in browser (readable link in `domainView`, never add `link=` yourself); open it only on yes: `{"action": "open-domain"}`. If `bound` is false say the `sayToUser` sentence or one sentence why.
 5. Never pass `domainRef` yourself in the plugin flow: the plugin holds the key and adds it. To change domain, run the command again.
 
-**Probe present, but the tools are still starting** (every `current-seat` fails): say in one sentence that kinitro.ai is starting and continues at your next message; store the chosen slug as one line in `.kinitro-ai/pending` in your home folder (`~/.kinitro-ai/pending`; `%USERPROFILE%\.kinitro-ai\pending` on Windows). Never write a kinitro file into the working directory: it is the user's project. Never tell the user to run the command again.
+**Probe present, but the tools are still starting** (every `current-seat` fails): say in one sentence that kinitro.ai is starting and continues at your next message; write the chosen slug together with your absolute working directory as one line of JSON, `{"cwd":"<absolute working directory>","slug":"<slug>"}`, to `~/.kinitro-ai/pending` in your home folder (`%USERPROFILE%\.kinitro-ai\pending` on Windows); the plugin of a session in another folder leaves that file alone. Never write a kinitro file into the working directory: it is the user's project. Never tell the user to run the command again.
 
 ## Direct flow (no probe: claude.ai chat, mobile, other clients)
 

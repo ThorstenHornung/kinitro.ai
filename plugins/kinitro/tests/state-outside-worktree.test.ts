@@ -52,7 +52,7 @@ describe('the state of a working folder lives under the user home (0.27.20, item
     expect(folderHash('/w/b')).toMatch(/^[0-9a-f]{16}$/)
   })
 
-  test('SW3: files of an older version in the working folder move to the new place when it has none, else they are deleted; foreign files with a similar name stay', async ($, on) => {
+  test('SW3: files of an older version in the working folder move to the new place when it has none, else they are deleted when empty or equal; foreign files with a similar name stay', async ($, on) => {
     const own = JSON.stringify({ mirror: 'off' })
     const legacyInbox = JSON.stringify({ messages: [{ id: 'old' }] })
     const newInbox = JSON.stringify({ messages: [{ id: 'new' }] })
@@ -65,7 +65,7 @@ describe('the state of a working folder lives under the user home (0.27.20, item
       ['/w/b/.kinitro-ai-state.S9.json', own],                       // this session's state: moves
       ['/w/b/.kinitro-ai-outbox.OLD1.json', '[]'],                   // another session's old file (the own pattern): moves
       ['/w/b/kinitro-ai.OLD1.log', 'old log line\n'],                // likewise
-      ['/w/b/.kinitro-ai-inbox.S9.json', legacyInbox],               // the new place has this one: the old file is deleted, the new one wins
+      ['/w/b/.kinitro-ai-inbox.S9.json', legacyInbox],               // the new place has this one and the old file differs: the old file stays (see SW3c), the new one is used
       [`${DIR_B}/.kinitro-ai-inbox.S9.json`, newInbox],
       ['/w/b/.kinitro-ai-selection.json', '{"approved":["alpha"]}'], ['/w/b/.kinitro-ai-pending', ''],   // fixed names of the plugin: selection snapshot moves, an empty pending stub goes
     ] })
@@ -76,28 +76,54 @@ describe('the state of a working folder lives under the user home (0.27.20, item
     expect(w.files.get(`${DIR_B}/.kinitro-ai-outbox.OLD1.json`)).toBe('[]')
     expect(w.files.get(`${DIR_B}/kinitro-ai.OLD1.log`)).toBe('old log line\n')
     expect(w.files.get(`${DIR_B}/.kinitro-ai-selection.json`)).toBe('{"approved":["alpha"]}')
-    // the new place had it: the old one is deleted, the new one is kept
+    // the new place had it: the new one is used; the differing old one stays in place (an older session may still write it)
+    expect(w.files.get('/w/b/.kinitro-ai-inbox.S9.json')).toBe(legacyInbox)
     expect(w.files.get(`${DIR_B}/.kinitro-ai-inbox.S9.json`)).toContain('"id":"new"')
     expect(w.files.get(`${DIR_B}/.kinitro-ai-inbox.S9.json`)).not.toContain('"id":"old"')
     // nothing of the plugin's own is left in the working folder
-    expect(pluginFiles(w, '/w/b/').filter((f) => !foreign.some(([p]) => p === f))).toEqual([])
+    expect(pluginFiles(w, '/w/b/').filter((f) => !foreign.some(([p]) => p === f))).toEqual(['/w/b/.kinitro-ai-inbox.S9.json'])   // the one left file, and no other
     // foreign files: untouched, byte for byte
     for (const [p, text] of foreign) expect(w.files.get(p)).toBe(text)
-    expect(w.files.get('/w/b/.git/info/exclude')).toBe('# local excludes\n')
+    expect(lines(w, '/w/b/.git/info/exclude')).toEqual(['# local excludes', ...EXCLUDE])   // the one file left in the tree is ignored by git
     // and the migrated default is the one in use
     expect(st).toContain('domain: gamma')
-    expect(String(w.files.get(`${DIR_B}/kinitro-ai.S9.log`))).toMatch(/state files of an older version in \/w\/b: 5 moved to \/u\/\.kinitro-ai\/folders\/7894b29c48635bca, 2 deleted/)
+    expect(String(w.files.get(`${DIR_B}/kinitro-ai.S9.log`))).toMatch(/state files of an older version in \/w\/b: 5 moved to \/u\/\.kinitro-ai\/folders\/7894b29c48635bca, 1 deleted/)
   })
 
-  test('SW3b: a host that can only list and write (no remove) leaves the old file empty, never half moved; a host without list moves the named files', async ($, on) => {
+  test('SW3b: a host that cannot remove leaves the old file as it is (never emptied: fs.write follows symlinks); a host without list moves the named files', async ($, on) => {
     const w = mk(on, { files: [['/w/b/.kinitro-ai-domain', 'gamma\n'], ['/w/b/.kinitro-ai-state.S9.json', JSON.stringify({ mirror: 'off' })], ['/w/b/.kinitro-ai-outbox.OLD1.json', '[]'], ['/w/b/.kinitro-ai-notes.md', 'mine']] })
     w.noList = true; w.noRemove = true
     await probe($, 'reload')
     expect(w.files.get(`${DIR_B}/.kinitro-ai-domain`)).toBe('gamma\n')                     // the named files moved
     expect(w.files.get(`${DIR_B}/.kinitro-ai-state.S9.json`)).toContain('"mirror":"off"')
-    expect(w.files.get('/w/b/.kinitro-ai-domain')).toBe('')                                // could not be removed: emptied
+    expect(w.files.get('/w/b/.kinitro-ai-domain')).toBe('gamma\n')                         // could not be removed: left as it is, not emptied
     expect(w.files.get('/w/b/.kinitro-ai-outbox.OLD1.json')).toBe('[]')                    // not named, not listed: left alone (an old session's file)
     expect(w.files.get('/w/b/.kinitro-ai-notes.md')).toBe('mine')
+  })
+
+  test('SW3c: when the new place has the name, a legacy file with other content stays and git ignores it; an empty or byte-identical one is deleted; the next start retries', async ($, on) => {
+    const unsent = JSON.stringify([{ sessionId: 'OLD1', turnId: 'u1', prompt: 'p', answer: 'a', domainRef: 'beta' }])
+    const same = JSON.stringify({ mirror: 'on' })
+    const w = mk(on, { files: [...GIT, ['/w/b/.kinitro-ai-domain', 'beta\n'],
+      ['/w/b/.kinitro-ai-outbox.OLD1.json', unsent], [`${DIR_B}/.kinitro-ai-outbox.OLD1.json`, '[]'],     // differs, has content: stays
+      ['/w/b/.kinitro-ai-prompts.OLD1.json', same], [`${DIR_B}/.kinitro-ai-prompts.OLD1.json`, same],     // identical: goes
+      ['/w/b/.kinitro-ai-inbox.OLD1.json', ' \n'], [`${DIR_B}/.kinitro-ai-inbox.OLD1.json`, '{"messages":[]}'],   // empty: goes
+    ] })
+    await probe($, 'reload')
+    expect(w.files.get('/w/b/.kinitro-ai-outbox.OLD1.json')).toBe(unsent)
+    expect(w.files.get(`${DIR_B}/.kinitro-ai-outbox.OLD1.json`)).toBe('[]')                                // the new copy is not overwritten
+    expect(w.files.has('/w/b/.kinitro-ai-prompts.OLD1.json')).toBe(false)
+    expect(w.files.has('/w/b/.kinitro-ai-inbox.OLD1.json')).toBe(false)
+    expect(lines(w, '/w/b/.git/info/exclude')).toEqual(['# local excludes', ...EXCLUDE])                   // what stays is ignored by git
+    expect(String(w.files.get(`${DIR_B}/kinitro-ai.S9.log`))).toMatch(/stay in \/w\/b \(\.kinitro-ai-outbox\.OLD1\.json\)/)
+  })
+
+  test('SW3d: a host that cannot remove: the legacy file stays untouched and git ignores it', async ($, on) => {
+    const w = mk(on, { files: [...GIT, ['/w/b/.kinitro-ai-domain', 'gamma\n']] })
+    w.noRemove = true
+    await probe($, 'reload')
+    expect(w.files.get('/w/b/.kinitro-ai-domain')).toBe('gamma\n')
+    expect(lines(w, '/w/b/.git/info/exclude')).toEqual(['# local excludes', ...EXCLUDE])
   })
 
   let afterFirstRun: Map<string, string> | undefined
@@ -176,5 +202,36 @@ describe('without a user home the files stay in the folder and the plugin tells 
     expect(await gitExcludePath($, '/r/pkg/deep')).toBe('/r/.git/info/exclude')          // a subfolder of a work tree
     expect(await gitExcludePath($, '/r/pkg/deep/')).toBe('/r/.git/info/exclude')
     expect(await gitExcludePath($, '/elsewhere')).toBeUndefined()
+  })
+})
+
+describe('the /kinitro fallback slug is for the folder that wrote it (0.27.20 review)', () => {
+  const PENDING = '/u/.kinitro-ai/pending'
+  const slugFor = (cwd: string, slug: string) => JSON.stringify({ cwd, slug })
+  const first = async ($: any) => { await probe($, 'reload'); await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as any) }
+
+  test('SW8a: the session in the folder named in the file binds that domain and empties the file', async ($, on) => {
+    const w = mk(on, { sid: 'P1', cwd: '/w/b', files: [[PENDING, slugFor('/w/b', 'gamma')]] })
+    await first($)
+    expect(await probe($, 'status')).toContain('domain: gamma')
+    expect(w.files.get(PENDING)).toBe('')
+    expect(pluginFiles(w, '/w/b/')).toEqual([])
+  })
+
+  test('SW8b: a session in another folder does not take it: it stays NOT SET and the file is left for its owner', async ($, on) => {
+    const w = mk(on, { sid: 'P2', cwd: '/w/c', files: [[PENDING, slugFor('/w/b', 'gamma')]] })
+    await first($)
+    const st = await probe($, 'status')
+    expect(st).not.toContain('domain: gamma')
+    expect(st).toContain('NOT SET')
+    expect(w.files.get(PENDING)).toBe(slugFor('/w/b', 'gamma'))
+    expect(w.calls.some((c) => c.endsWith('@gamma'))).toBe(false)
+  })
+
+  test('SW8c: a bare slug (the 0.27.20 first form) or broken JSON in the shared file is taken by no session', async ($, on) => {
+    const w = mk(on, { sid: 'P3', cwd: '/w/b', files: [[PENDING, 'gamma\n']] })
+    await first($)
+    expect(await probe($, 'status')).not.toContain('domain: gamma')
+    expect(w.files.get(PENDING)).toBe('gamma\n')
   })
 })

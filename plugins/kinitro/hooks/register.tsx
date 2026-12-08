@@ -1301,8 +1301,7 @@ const LEGACY_FIXED_NAMES = [DOMAIN_FILE, PENDING_VIEW_FILE, SNAPSHOT_FILE, CACHE
 async function removeFile($: any, f: string): Promise<boolean> {
   try { await $.fs.remove(f); return true } catch { /* not this host's verb */ }
   try { await $.fs.delete(f); return true } catch { /* the host can delete nothing */ }
-  try { await $.fs.write(f, '') } catch { /* ignore */ }   // the host can delete nothing: emptied, so nothing is left to read
-  return false
+  return false   // never emptied as a last resort (fs.write follows symlinks): the caller leaves the file and has git ignore it
 }
 
 /** 0.27.20 (item 4.2.1-5445): files of this plugin that an older version wrote into the working folder go to the folder's place under the user's home
@@ -1324,6 +1323,7 @@ export async function migrateLegacyFolderFiles($: any): Promise<void> {
       }
     } catch { /* older hosts have no directory enumeration: the named files only */ }
     let moved = 0, dropped = 0
+    const left: string[] = []   // legacy files that stay in the work tree: git is told to ignore them, the next start tries again
     for (const name of names) {
       const legacy = joinPath(home, name)
       let there = false
@@ -1331,13 +1331,17 @@ export async function migrateLegacyFolderFiles($: any): Promise<void> {
       if (!there) continue
       const target = joinPath(dir, name)
       try {
+        const text = String(await $.fs.read(legacy))
         if (!(await $.fs.exists(target))) {
-          const text = String(await $.fs.read(legacy))
           if (text.trim()) { await $.fs.write(target, text); moved++ } else dropped++
-        } else dropped++
+        } else if (text.trim() && text !== String(await $.fs.read(target))) {
+          left.push(name)   // the new place has the name, the old file differs and has content: an older session may still be writing it (an outbox with unsent turns): never dropped here
+          continue
+        } else dropped++   // empty, or byte-identical to the new copy
       } catch { continue }   // the copy failed: the old file stays, the next start tries again
-      await removeFile($, legacy)
+      if (!(await removeFile($, legacy))) { left.push(name); }
     }
+    if (left.length > 0) { await ensureExcluded($, home); await log($, `state files of an older version stay in ${home} (${left.join(', ')}): not removable or still different from the copy in ${dir}; git is told to ignore them, the next start tries again`) }
     if (moved + dropped > 0) await log($, `state files of an older version in ${home}: ${moved} moved to ${dir}, ${dropped} deleted (the new place had them, or they were empty)`)
   } catch (err: any) { await log($, `legacy file migration failed: ${String(err?.message ?? err).slice(0, 200)}`) }
 }
@@ -4132,10 +4136,20 @@ export const register: Register = (on, opts) => {
       let cwd = ''
       try { cwd = await $.session.cwd() } catch { /* ignore */ }
       const uh = await userHomeOf($)
-      const places = [await at($, PENDING_VIEW_FILE), ...(uh ? [joinPath(uh, PENDING_HOME_FILE)] : []), ...(cwd ? [await folderFile($, cwd, PENDING_VIEW_FILE)] : [])]
+      const homeFile = uh ? joinPath(uh, PENDING_HOME_FILE) : undefined
+      const places = [await at($, PENDING_VIEW_FILE), ...(homeFile ? [homeFile] : []), ...(cwd ? [await folderFile($, cwd, PENDING_VIEW_FILE)] : [])]
       for (const f of [...new Set(places)]) {
         if (!(await $.fs.exists(f))) continue
-        const slug = String(await $.fs.read(f)).trim()
+        let slug: string
+        if (f === homeFile) {
+          // 0.27.20 (review): the one file in the person's home is shared by every folder, so it names its folder: {"cwd": "...", "slug": "..."}; a session takes it only when the
+          // folder is its own (home or current folder); any other content (another folder's, or a bare slug) is left alone for its owner
+          let j: any
+          try { j = JSON.parse(String(await $.fs.read(f))) } catch { continue }
+          const mine = [await sessionHome($), cwd].filter(Boolean).map((x) => folderHash(x))
+          if (!j || typeof j.cwd !== 'string' || typeof j.slug !== 'string' || !mine.includes(folderHash(j.cwd))) continue
+          slug = j.slug.trim()
+        } else slug = String(await $.fs.read(f)).trim()
         await $.fs.write(f, '')
         if (slug) { await bindDomain($, slug); viewOfferPending = true; await log($, `pending binding finished for ${slug}`); break }
       }
