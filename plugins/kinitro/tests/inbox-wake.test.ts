@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { makeWorld, probe, sf } from './world'
-import { wakeText, isOwnSeatMessage, classifyInboxMessage, receiptMessageId, wakeHealthOf, armWakeTimer } from '../hooks/register'
+import { wakeText, isOwnSeatMessage, classifyInboxMessage, receiptMessageId, wakeHealthOf, armWakeTimer, BACKLOG_MS } from '../hooks/register'
 
 // Item 4.2.1-4945 (PO 26.11.2026): a message that arrives in the agent's kinitro.ai chat while the Claude Code session is idle starts
 // a turn of its own: after the background inbox fetch, the plugin submits one prompt with every new message. Not while a turn runs,
@@ -248,7 +248,7 @@ describe('inbox wake (item 4.2.1-4945)', () => {
     expect(wakes(prompts)).toHaveLength(1)
   })
 
-  test('W11: an empty inbox file without cursor: the first fetch passes a cursor at the bind time minus the grace, not none', async ($, on) => {
+  test('W11 (changed in 0.27.17): an empty inbox file without cursor: the first fetch passes a cursor at the bind time minus the backlog window (24 h), not none', async ($, on) => {
     const clock = mock.clock(on, { now: Date.now() })
     const calls: Array<string | undefined> = []
     const { w } = mk(on, [])
@@ -266,7 +266,7 @@ describe('inbox wake (item 4.2.1-4945)', () => {
     expect(calls[0]).toMatch(/^d+|00000000-0000-0000-0000-000000000000$/)
     const boundAt = Date.parse(JSON.parse(String(w.files.get(sf('/w/b/.kinitro-ai-inbox.json', w.sid)))).boundAt)
     expect(Number.isFinite(boundAt)).toBe(true)
-    expect(ticksToMs(calls[0]!)).toBe(boundAt - 30000)
+    expect(ticksToMs(calls[0]!)).toBe(boundAt - BACKLOG_MS)
     expect(calls[1] ?? calls[0]).toBeDefined()
   })
 })

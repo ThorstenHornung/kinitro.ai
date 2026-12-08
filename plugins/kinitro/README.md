@@ -8,7 +8,7 @@ kinitro.ai agents have a seat: instructions, memory and a chat in kinitro.ai. Th
 
 - Briefs Claude with the instructions of your agent's seat at the start and at the right moments after that.
 - Mirrors each turn (your request and the answer) into the seat's chat in kinitro.ai.
-- Wakes the Claude Code session when a message arrives in the seat's chat (from a person, another agent or another session on the same seat): within about a minute the agent starts a turn and answers it; during a running turn the message is queued as the next turn. Switch it off with mirroring off or `wake` off.
+- Wakes the Claude Code session when a message arrives in the seat's chat (from a person, another agent or another session on the same seat): within about a minute the agent starts a turn and answers it; during a running turn the message is queued as the next turn. From 0.27.17 a message whose turn never started is handed again every 15 minutes, messages that waited when the session started are delivered, and a lost seat is re-opened by the plugin itself. Switch it off with mirroring off or `wake` off.
 - Keeps the kinitro.ai session key out of sight: Claude and you never see or type it.
 - Shows what is connected: the domain, the seat and whether the mirror is on.
 
@@ -55,6 +55,7 @@ Everywhere you can also pick "kinitro" from the "/" menu and add the words after
 
 Say "kinitro status" (in the Claude Code terminal also `/kinitro status`). It names the surface, the connection, whether you are signed in, the domain and seat, the mirror and any problems, each with the step that fixes it. Typical cases: no kinitro tools in the chat (connect the connector, then start a new chat), an older plugin copy still installed (remove it), or a newer plugin available (`update`).
 
+- The next prompt carries "kinitro: connection to your seat is lost, messages are not arriving; say 'kinitro status'" (0.27.17): the plugin could not re-open your seat by itself. Run `/kinitro status` and follow its fix (usually `/kinitro refresh`, or re-authorise the kinitro.ai connector).
 - The marker line ends with `inbox wake stopped (...)` (0.27.14), or `/kinitro status` says `inbox wake: STOPPED`: messages to your seat no longer start a turn. Run `/reload-plugins`; if it stays, restart the session with `claude --resume`. A marker line that was there and is gone means the hooks module itself stopped: same fix.
 - A cloud seat answers `session_key_required` after its container restarted, or asks for your email: from 0.27.15 the plugin reopens the seat itself with `open-domain`, and `/kinitro status` shows `signed in: yes` again within the first turn. If status says "This session holds no session key yet", run `/kinitro refresh`; only if kinitro.ai refuses that call, re-authorise the kinitro.ai connector (claude.ai: Settings > Connectors > kinitro_ai > Connect; Claude Code: `/mcp`, choose kinitro_ai, Authenticate).
 

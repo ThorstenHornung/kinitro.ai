@@ -58,10 +58,20 @@ const BOX_MAX = 200
 const FETCH_MS = 60000
 const STALE_MS = 180000   // 0.27.14 (item 4.2.1-5287): more than 3 minutes without a successful timer fetch = the inbox wake has stopped
 const FETCH_DEADLINE_MS = 30000   // 0.27.14: a fetch call that does not answer is cut after 30 s, so `fetching` is released; 0.27.16: the same deadline for the mirror append of the timer round, so `flushing` is released
+// 0.27.17 (PO 08.12.2026, message heartbeat; a stopgap until external seats run on the server's job queue): "the plugin re-triggers every 15 minutes
+// for messages not picked up, for all external agents". Every HEARTBEAT_MS, and at every activation or seat bind, the timer round re-scans the seat's
+// chat, hands every message again whose wake produced no turn, and re-opens a lost seat; a seat it cannot re-open gets ONE line in the session context.
+export const HEARTBEAT_MS = 15 * 60000
+export const BACKLOG_MS = 24 * 3600000      // at a bind, messages of the seat up to this old are delivered (was: none older than the bind)
+const BEAT_SCAN_MS = 60 * 60000             // a heartbeat re-scans the last hour of the seat's chat (the cursor may have passed a message the file lost)
+const SCAN_ROUNDS = 20                      // pages of 50 a bind or heartbeat scan may read (an incremental fetch reads at most 5)
+const DELIVERED_FILE = `${F}/delivered.json` // under the person's home: per seat, the ids of messages that produced a turn (any session, survives a restart)
+const DELIVERED_MAX = 500, DELIVERED_SEATS = 20
+export const LOST_LINE = "kinitro: connection to your seat is lost, messages are not arriving; say 'kinitro status'"
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.16'
+const VERSION = '0.27.17'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -2122,7 +2132,7 @@ export function planTurn(pending: PendingPrompt[], turnId: string, answer: strin
     answer: i === pending.length - 1 ? answer : '',
   }))
 }
-type InMsg = { at?: string; from?: string; text: string; raw?: unknown; id?: string; sib?: boolean; trunc?: boolean; chap?: string }
+type InMsg = { at?: string; from?: string; text: string; raw?: unknown; id?: string; sib?: boolean; trunc?: boolean; chap?: string; wake?: string; wokenAt?: number; tries?: number; done?: boolean }   // 0.27.17: wake = the nonce of the wake that carries it, wokenAt = when (plugin clock), tries = repeats, done = a turn started with it
 let mirrorSent = 0, mirrorDup = 0, lastMirrorTarget = '-', inboxNew = 0, lastFetch = '-'
 let flushing = false, fetching = false
 // 0.27.14 (item 4.2.1-5287): the health of the inbox wake. wakeBeatAt = the last SUCCESSFUL fetch of the timer (a typed prompt's fetch never counts),
@@ -2150,10 +2160,28 @@ async function wakeHealthNow($: any): Promise<WakeHealth> {
 }
 // the marker suffix and the status line of a stopped wake
 const wakeMarkerNote = (h: WakeHealth) => h.state === 'stopped' ? ` · inbox wake stopped (${h.text.replace(/;.*$/, '')})` : ''
+// 0.27.17 (message heartbeat): the round is a heartbeat when it is due (every HEARTBEAT_MS, and at once after an activation or a seat bind):
+// it re-opens a lost seat, hands again every message whose wake produced no turn, re-scans the seat's chat and says a lost connection once.
+let heartbeatDue = true, heartbeatWide = true, lastHeartbeatAt: number | undefined, beatNo = 0, repeatsSent = 0
+let lostBeat: number | undefined, lostToldBeat: number | undefined, lostSince: number | undefined, lastFetchRefused = false
+/** Pure: is a heartbeat due at `now`? */
+export function heartbeatDueAt(now: number, last: number | undefined, due: boolean): boolean { return due || last === undefined || now - last >= HEARTBEAT_MS }
+function markHeartbeatDue() { heartbeatDue = true; heartbeatWide = true }
 async function wakeRound($: any) {
   try {
+    const now = await nowMs($)
+    const beat = heartbeatDueAt(now, lastHeartbeatAt, heartbeatDue)
+    let scanFrom: number | undefined
+    if (beat) {
+      scanFrom = Date.now() - (heartbeatWide ? BACKLOG_MS : BEAT_SCAN_MS)
+      heartbeatDue = false; heartbeatWide = false; lastHeartbeatAt = now; beatNo++
+      await healSeat($)
+      const n = await requeueStale($, now)
+      if (n) { repeatsSent += n; await log($, `heartbeat: ${n} message(s) woken earlier without a turn are handed again`) }
+    }
     await flushOutbox($)
-    await fetchInbox($, true)
+    const fetched = await fetchInbox($, true, scanFrom)
+    if (beat) await noteConnection($, fetched, now)
     await wakeOnInbox($)
   } catch (err: any) {
     lastWakeError = String(err?.message ?? err).slice(0, 200)
@@ -2246,7 +2274,11 @@ let inboxLock: Promise<unknown> = Promise.resolve()
 function withInbox<T>(fn: () => Promise<T>): Promise<T> { const r = inboxLock.then(fn, fn); inboxLock = r.catch(() => undefined); return r }
 const readInbox = ($: any) => readJson<InboxFile>($, INBOX_FILE, { messages: [] })
 async function writeInbox($: any, inbox: InboxFile) { await writeSession($, INBOX_FILE, JSON.stringify(inbox)) }
-const inboxSeatKey = () => `${briefing?.domainId ?? domainRef ?? ''}|${briefing?.agentNodeId ?? keySeatId ?? ''}`
+// 0.27.17 (D2 of the fix specification): the seat key is the agent node id alone (unique across domains). It used to be `<domain id or slug>|<agent>`,
+// which flipped from the slug to the id when the briefing loaded and reset the file of the SAME seat (its waiting messages told, the bind time now).
+// While the seat is not known, nothing is reset and nothing is fetched.
+const inboxSeatKey = (): string | undefined => { const a = briefing?.agentNodeId ?? keySeatId; return a ? String(a).toLowerCase() : undefined }
+const seatPartOf = (s: string) => (s.includes('|') ? s.slice(s.lastIndexOf('|') + 1) : s).toLowerCase()
 const msgKey = (m: { at?: unknown; from?: unknown; text: string }) => `${m.at ?? ''}|${m.from ?? ''}|${m.text}`
 const WAKE_MAX = 20            // one wake or context block lists at most this many messages
 const BIND_GRACE_MS = 30000    // clock skew between this machine and the server
@@ -2256,7 +2288,9 @@ const cursorAt = (ms: number) => `${((BigInt(Math.floor(ms)) + 62135596800000n) 
 /** True when the file was filled for another seat: cursor dropped, old messages told, bind time now. */
 function syncInboxSeat(inbox: InboxFile): boolean {
   const key = inboxSeatKey()
+  if (!key) return false
   if (inbox.seat === key) return false
+  if (inbox.seat !== undefined && inbox.seat.includes('|') && seatPartOf(inbox.seat) === key) { inbox.seat = key; return true }   // 0.27.17: a 0.27.16 key of the same seat: no reset
   // 0.27.6: a file without a seat that already holds messages or a cursor was written by an older version: treat it like a seat change
   const fresh = inbox.seat === undefined && !inbox.messages.length && !inbox.cursor
   if (!fresh) { delete inbox.cursor; for (const m of inbox.messages) m.told = true }
@@ -2268,13 +2302,44 @@ function syncInboxSeat(inbox: InboxFile): boolean {
 }
 /** Called when a briefing of a seat is loaded: the seat's bind time starts here. */
 async function noteInboxSeat($: any) {
-  try { await withInbox(async () => { const inbox = await readInbox($); if (syncInboxSeat(inbox)) await writeInbox($, inbox) }) } catch { /* ignore */ }
+  try { await withInbox(async () => { const inbox = await readInbox($); if (syncInboxSeat(inbox)) { await writeInbox($, inbox); markHeartbeatDue() } }) } catch { /* ignore */ }
+}
+
+// 0.27.17: the ids of the messages that produced a turn, per seat, in the person's home folder: shared by every session of the seat on this computer and kept
+// across a restart, so a new session or a restarted one never replays a delivered message. Bounded: DELIVERED_MAX ids per seat, DELIVERED_SEATS seats.
+async function readDeliveredAll($: any): Promise<{ path?: string; all: Record<string, string[]> }> {
+  let home: string | undefined
+  try { home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) } catch { /* ignore */ }
+  if (!home) return { all: {} }
+  const path = joinPath(home, DELIVERED_FILE)
+  try { if (await $.fs.exists(path)) { const j = JSON.parse(String(await $.fs.read(path))); if (j && typeof j === 'object' && !Array.isArray(j)) return { path, all: j } } } catch { /* unreadable: start empty */ }
+  return { path, all: {} }
+}
+async function readDelivered($: any, seat: string): Promise<Set<string>> {
+  const { all } = await readDeliveredAll($)
+  return new Set(Array.isArray(all[seat]) ? all[seat].map((x) => String(x).toLowerCase()) : [])
+}
+/** Pure: the store with `ids` added for `seat`, newest last, bounded. */
+export function addDeliveredIds(all: Record<string, string[]>, seat: string, ids: string[]): Record<string, string[]> {
+  const add = ids.map((x) => x.toLowerCase())
+  const next: Record<string, string[]> = { ...all }
+  const cur = (Array.isArray(next[seat]) ? next[seat] : []).filter((x) => !add.includes(x))
+  delete next[seat]
+  next[seat] = [...cur, ...add].slice(-DELIVERED_MAX)
+  const keys = Object.keys(next)
+  for (const k of keys.slice(0, Math.max(0, keys.length - DELIVERED_SEATS))) delete next[k]
+  return next
+}
+async function addDelivered($: any, ids: string[]) {
+  const seat = inboxSeatKey()
+  if (!seat || !ids.length) return
+  try { const { path, all } = await readDeliveredAll($); if (path) await $.fs.write(path, JSON.stringify(addDeliveredIds(all, seat, ids))) } catch { /* best effort: the inbox file still holds the state of this session */ }
 }
 
 // 0.27.9 (PO 01.12.2026, item 4.2.1-5068): only messages of OTHER seats and of people reach this session. A message written by this
 // session's own seat (the mirrored turns of another session bound to the same seat) is skipped: two sessions on one seat otherwise wake
 // each other in an endless echo. Matched by the sender's agent node id when the message carries one, else by the seat's name.
-let ownSeatSkipped = 0
+let ownSeatSkipped = 0, answeredSkipped = 0
 const SENDER_ID_KEYS = ['agentNodeId', 'senderAgentNodeId', 'senderNodeId', 'fromNodeId', 'fromAgentNodeId']
 export function isOwnSeatMessage(m: any, ownIds: Array<string | undefined | null>, ownName: string | undefined | null): boolean {
   const ids = ownIds.filter((x): x is string => typeof x === 'string' && !!x).map((x) => x.toLowerCase())
@@ -2315,27 +2380,34 @@ async function noteOwnSend($: any, text: string) {
 }
 
 // new chat messages since the stored cursor (a first fetch without cursor starts from now)
-async function fetchInbox($: any, beat = false): Promise<boolean> {
+// 0.27.17: `scanFrom` (a heartbeat) re-reads the seat's chat from that time although a cursor is stored; the stored cursor moves only when the scan reached the end.
+async function fetchInbox($: any, beat = false, scanFrom?: number): Promise<boolean> {
   if (fetching) return false
   // 0.27.14 (N1): no domain yet or the mirror off is a skip, not a stall: the timer is alive, so the round counts as a beat and the health ages from it
   if (!domainRef || !(await mirrorEnabled($))) { if (beat) wakeBeatAt = await nowMs($); return false }
+  const key0 = inboxSeatKey()
+  if (!key0) { if (beat) wakeBeatAt = await nowMs($); return false }   // 0.27.17 (D2): the seat is not known yet; the next round fetches
   fetching = true
   try {
     let sid = ''
     try { sid = await $.session.id() } catch { /* ignore */ }
-    const key0 = inboxSeatKey()
-    let sends = new Set<string>()
+    let sends = new Set<string>(), boundMs = NaN, scan = false, hadCursor = false
+    const delivered = await readDelivered($, key0)
     let cursor = await withInbox(async () => {
       const inbox = await readInbox($); if (syncInboxSeat(inbox)) await writeInbox($, inbox)
       sends = new Set(inbox.ownSends ?? [])
+      boundMs = Date.parse(String(inbox.boundAt ?? sessionRecord?.startedAt ?? ''))
+      hadCursor = !!inbox.cursor
+      if (inbox.cursor && scanFrom !== undefined) { scan = true; return cursorAt(scanFrom) }
       if (inbox.cursor) return inbox.cursor
-      // 0.27.7: the server returns no cursor without one ("from now"): start at the bind time of the seat
-      const t = Date.parse(String(inbox.boundAt ?? sessionRecord?.startedAt ?? ''))
-      return cursorAt((Number.isFinite(t) ? t : Date.now()) - BIND_GRACE_MS)
+      // 0.27.7: the server returns no cursor without one ("from now"). 0.27.17 (PO 08.12.2026): the first fetch of a seat is its backlog: it starts
+      // BACKLOG_MS before the bind time (was: the bind time minus 30 s, which skipped every message that waited when the session bound)
+      scan = true
+      return cursorAt((Number.isFinite(boundMs) ? boundMs : Date.now()) - BACKLOG_MS)
     })
     const got: InMsg[] = []
-    let more = true, rounds = 0
-    while (more && rounds++ < 5) {
+    let more = true, rounds = 0, lastOwnAt = NaN, already = 0
+    while (more && rounds++ < (scan ? SCAN_ROUNDS : 5)) {
       const call = mcp($, 'mirror-messaging', { action: 'fetch', platform: MIRROR_PLATFORM, sessionId: sid, ...(cursor ? { cursor } : {}), limit: 50 })
       call.catch(() => undefined)   // an abandoned call may fail later; nobody awaits it then
       const r: any = await withBudget($, call, FETCH_DEADLINE_MS)
@@ -2344,10 +2416,17 @@ async function fetchInbox($: any, beat = false): Promise<boolean> {
       const page = (r?.messages ?? []) as any[]
       for (const m of page) {
         const verdict = classifyInboxMessage(m, [keySeatId, briefing?.agentNodeId], seatName ?? briefing?.agentName, sid, sends)
-        if (verdict === 'drop') { ownSeatSkipped++; continue }   // 0.27.9/0.27.11: our own turns and the mirrored answers of another session on this seat never wake this one
+        if (verdict === 'drop') {   // 0.27.9/0.27.11: our own turns and the mirrored answers of another session on this seat never wake this one
+          ownSeatSkipped++
+          const k = String(m?.kind ?? '').toLowerCase(), t = Date.parse(String(m?.at ?? m?.createdAt ?? ''))
+          if ((k === 'agent' || k === 'final' || (sid && m?.sessionId === sid)) && Number.isFinite(t) && !(t <= lastOwnAt)) lastOwnAt = t   // 0.27.17: the seat's latest answer in this read
+          continue
+        }
         const text = String(m?.text ?? m?.body ?? m?.content ?? '').trim()
         if (!text) continue
         const from = m?.from ?? m?.sender ?? m?.senderType ?? m?.role
+        const rid = rowIdOf(m)
+        if (rid && delivered.has(rid)) { already++; continue }   // 0.27.17: produced a turn already (this or another session of the seat, before a restart too)
         got.push({ at: m?.at ?? m?.createdAt ?? m?.timestamp, from: verdict === 'sibling' ? `${from} (${SIB_LABEL})` : from, text, raw: undefined, ...(rowIdOf(m) ? { id: rowIdOf(m) } : {}), ...(verdict === 'sibling' ? { sib: true } : {}), ...(m?.truncated === true ? { trunc: true } : {}), ...(typeof r?.target?.chapterNodeId === 'string' && r.target.chapterNodeId ? { chap: r.target.chapterNodeId } : {}) })
         inboxNew++
       }
@@ -2359,42 +2438,62 @@ async function fetchInbox($: any, beat = false): Promise<boolean> {
     await withInbox(async () => {
       const inbox = await readInbox($)   // fresh: a wake may have marked messages told meanwhile
       if (inboxSeatKey() !== key0 || syncInboxSeat(inbox)) return   // the seat moved during the fetch: this answer belongs to the old seat
-      const seen = new Set(inbox.messages.map(msgKey))
-      for (const m of got) { const k = msgKey(m); if (!seen.has(k)) { seen.add(k); inbox.messages.push(m) } }
-      if (cursor) inbox.cursor = cursor
+      const seen = new Set(inbox.messages.map(msgKey)), ids = new Set(inbox.messages.map((m) => m.id).filter(Boolean))
+      const before = boundMs - BIND_GRACE_MS
+      for (const m of got) {
+        const k = msgKey(m)
+        if (seen.has(k) || (m.id && ids.has(m.id))) continue
+        seen.add(k); if (m.id) ids.add(m.id)
+        // 0.27.17: a backlog message (stored before this seat was bound) that a later answer of the seat follows was picked up by an earlier session
+        const t = Date.parse(String(m.at))
+        if (Number.isFinite(t) && Number.isFinite(before) && t < before && Number.isFinite(lastOwnAt) && t < lastOwnAt) { (m as any).told = true; m.done = true; answeredSkipped++ }
+        inbox.messages.push(m)
+      }
+      if (cursor && (!scan || !more || !hadCursor)) inbox.cursor = cursor   // 0.27.17: an unfinished heartbeat scan never moves the stored cursor back
       if (beat) inbox.beatAt = new Date().toISOString()   // 0.27.14: evidence for a later incident, not read back
       inbox.messages = inbox.messages.slice(-BOX_MAX)
       await writeInbox($, inbox)
     })
     if (ownSeatSkipped) { await log($, `inbox: ${ownSeatSkipped} message(s) of this session's own seat skipped`); ownSeatSkipped = 0 }
+    if (answeredSkipped) { await log($, `inbox: ${answeredSkipped} backlog message(s) already answered by the seat skipped`); answeredSkipped = 0 }
+    if (already) await log($, `inbox: ${already} message(s) already delivered to a turn skipped`)
     lastFetch = new Date().toISOString()
+    lastFetchRefused = false
     if (beat) { wakeBeatAt = await nowMs($); lastWakeError = undefined }
     return true
-  } catch (err: any) { await log($, `mirror fetch failed: ${String(err?.message ?? err).slice(0, 300)}`); if (beat) lastWakeError = String(err?.message ?? err).slice(0, 200); return false }
+  } catch (err: any) { const msg = String(err?.message ?? err); lastFetchRefused = needsRecovery(msg); await log($, `mirror fetch failed: ${msg.slice(0, 300)}`); if (beat) lastWakeError = msg.slice(0, 200); return false }
   finally { fetching = false }
 }
 
 // messages not yet told to the agent; marks them as told. Only messages from the bind time of the current seat on are handed over (old ones are
 // told without a wake and logged once); at most WAKE_MAX are listed (the latest), `total` is the count of all new ones.
-async function takeInbox($: any, holdSibling = false): Promise<{ shown: InMsg[]; total: number }> {
+// 0.27.17: a wake (`wake` given) marks its messages with the wake's nonce and time; they count as delivered only when the woken turn starts (confirmWake),
+// and a heartbeat hands them again until then. The context block of a typed prompt is that turn's start: its messages are delivered at once.
+// Old = stored more than BACKLOG_MS before the seat was bound (was: before the bind time itself).
+async function takeInbox($: any, holdSibling = false, wake?: { nonce: string; at: number }): Promise<{ shown: InMsg[]; total: number; repeat: number }> {
   const r = await withInbox(async () => {
     const inbox = await readInbox($)
     const changed = syncInboxSeat(inbox)
     const sends = new Set(inbox.ownSends ?? [])
     let marked = false
-    for (const m of inbox.messages) if (!m.told && m.id && sends.has(m.id)) { m.told = true; marked = true }   // 0.27.11: a send of this session that was fetched before its receipt was noted
+    for (const m of inbox.messages) if (!m.told && m.id && sends.has(m.id)) { m.told = true; m.done = true; marked = true }   // 0.27.11: a send of this session that was fetched before its receipt was noted
     const hold = holdSibling || ownSendsInFlight > 0   // 0.27.11: the cap, or an own send whose receipt is not noted yet
     const fresh = inbox.messages.filter((m) => !m.told && !(hold && m.sib))
     if (!fresh.length) { if (changed || marked) await writeInbox($, inbox); return { cur: [] as InMsg[], old: 0 } }
-    const since = Date.parse(String(inbox.boundAt ?? sessionRecord?.startedAt ?? '')) - BIND_GRACE_MS
+    const since = Date.parse(String(inbox.boundAt ?? sessionRecord?.startedAt ?? '')) - BACKLOG_MS
     const isOld = (m: InMsg) => { const t = Date.parse(String(m.at)); return Number.isFinite(since) && Number.isFinite(t) && t < since }
-    for (const m of fresh) m.told = true
-    await writeInbox($, inbox)
     const cur = fresh.filter((m) => !isOld(m))
+    for (const m of fresh) {
+      m.told = true
+      if (isOld(m) || !wake) { m.done = true; delete m.wake; delete m.wokenAt }
+      else { m.wake = wake.nonce; m.wokenAt = wake.at }
+    }
+    await writeInbox($, inbox)
     return { cur, old: fresh.length - cur.length }
   })
   if (r.old) await log($, `inbox wake: ${r.old} old message(s) skipped`)
-  return { shown: r.cur.slice(-WAKE_MAX), total: r.cur.length }
+  if (!wake && r.cur.length) await addDelivered($, r.cur.map((m) => m.id).filter((x): x is string => !!x))
+  return { shown: r.cur.slice(-WAKE_MAX), total: r.cur.length, repeat: r.cur.reduce((n, m) => Math.max(n, m.tries ?? 0), 0) }
 }
 
 // the inbox messages as the agent reads them (the context block of a typed prompt and the text of a wake prompt)
@@ -2422,8 +2521,9 @@ const capNote = (msgs: InMsg[], total: number) => {
 }
 const replyNote = (msgs: InMsg[]) => msgs.some((m) => !m.sib) ? ` A reply typed in this turn does not reach the sender of a message from another agent. Answer each such message with send-agent-message, domain = the sender's domain id (on its line).` : ''
 const sibNote = (msgs: InMsg[]) => msgs.some((m) => m.sib) ? ` A message marked (${SIB_LABEL}) was written by another session of your own seat, not by another agent. Act on it here: your answer in this turn reaches the same chat, where that session and the person read it, so do not answer it with send-agent-message to your own seat (whatever its frame says) unless it asks you to hand something over.` : ''
-export function wakeText(msgs: InMsg[], total = msgs.length): string {
-  return `New messages in your kinitro.ai chat (${total}) arrived while this session was idle; the kinitro plugin started this turn for them.${capNote(msgs, total)}${replyNote(msgs)}${sibNote(msgs)} ` +
+export function wakeText(msgs: InMsg[], total = msgs.length, repeat = 0): string {
+  const again = repeat > 0 ? ` Repeat ${repeat}: these were handed to this session before and no turn started for them.` : ''
+  return `New messages in your kinitro.ai chat (${total}) arrived while this session was idle; the kinitro plugin started this turn for them.${again}${capNote(msgs, total)}${replyNote(msgs)}${sibNote(msgs)} ` +
     `Read them and act on them:\n${inboxLines(msgs)}`
 }
 export function inboxBlock(msgs: InMsg[], total = msgs.length): string {
@@ -2438,15 +2538,73 @@ export function inboxBlock(msgs: InMsg[], total = msgs.length): string {
 let wakeQueued = false, wakesSent = 0
 // 0.27.16 (review H1): the host's $.prompt.submit stays pending while the prompt waits behind a running turn. While a submit is pending nothing is submitted again and
 // its messages stay told; the call settling clears wakeQueued, a rejection un-tells. A submit still pending after 15 minutes is released: un-told, logged, shown in status.
-type WakeSubmit = { shown: InMsg[]; startedAt: number; abandoned: boolean }
+type WakeSubmit = { shown: InMsg[]; startedAt: number; abandoned: boolean; nonce: string }
 let wakeSubmit: WakeSubmit | undefined, wakeHungAt: number | undefined
 const WAKE_SUBMIT_CEILING_MS = 15 * 60000
 async function untellShown($: any, shown: InMsg[]) {
   await withInbox(async () => {
     const inbox = await readInbox($)
-    for (const m of inbox.messages) if (shown.some((x) => x.text === m.text && x.at === m.at)) m.told = false
+    for (const m of inbox.messages) if (!m.done && shown.some((x) => x.text === m.text && x.at === m.at)) { m.told = false; delete m.wake; delete m.wokenAt }
     await writeInbox($, inbox)
   })
+}
+
+// 0.27.17: the wake prompt ends with its nonce; the woken turn's prompt.submit hook (or, failing that, the next turn.complete after the submit resolved)
+// confirms that a turn started for its messages. Only then are they delivered: recorded per seat by id, never handed again.
+const WAKE_TAG_RX = /\[kinitro wake ([0-9a-z]{4,16})\]/
+export const wakeTag = (nonce: string) => `\n\n[kinitro wake ${nonce}]`
+export const wakeNonceOf = (text: string): string | undefined => WAKE_TAG_RX.exec(String(text ?? ''))?.[1]
+let resolvedWakes = new Set<string>()
+async function confirmWake($: any, nonce: string, how: string) {
+  resolvedWakes.delete(nonce)
+  const ids: string[] = []
+  let n = 0
+  await withInbox(async () => {
+    const inbox = await readInbox($)
+    for (const m of inbox.messages) if (m.wake === nonce && !m.done) { m.done = true; n++; if (m.id) ids.push(m.id) }
+    if (n) await writeInbox($, inbox)
+  })
+  if (ids.length) await addDelivered($, ids)
+  if (n) await log($, `inbox wake ${nonce}: turn started (${how}), ${n} message(s) delivered`)
+}
+/** Pure: is a woken message due to be handed again at `now`? Woken HEARTBEAT_MS ago or earlier, no turn started, its submit not pending. */
+export function isStaleWake(m: Pick<InMsg, 'wake' | 'wokenAt' | 'done'> & { told?: boolean }, now: number, pendingNonce?: string): boolean {
+  return !!m.told && !m.done && !!m.wake && m.wake !== pendingNonce && typeof m.wokenAt === 'number' && now - m.wokenAt >= HEARTBEAT_MS
+}
+// a heartbeat: every message woken HEARTBEAT_MS ago whose turn never started is pending again (one more try); none while its submit is pending
+async function requeueStale($: any, now: number): Promise<number> {
+  const pendingNonce = wakeQueued ? wakeSubmit?.nonce : undefined
+  return withInbox(async () => {
+    const inbox = await readInbox($)
+    let n = 0
+    for (const m of inbox.messages) if (isStaleWake(m, now, pendingNonce)) { m.told = false; m.tries = (m.tries ?? 0) + 1; resolvedWakes.delete(m.wake!); delete m.wake; delete m.wokenAt; n++ }
+    if (n) await writeInbox($, inbox)
+    return n
+  })
+}
+// a heartbeat: a session bound to a seat that holds no key re-opens that seat by itself (rebindOnce: the recorded seat, at most once per 30 s)
+async function healSeat($: any) {
+  if (legacy || binding || needsDomain || bindBlocked()) return
+  if (!domainRef && !sessionRecord?.domain) return
+  if ((await dormantNow($)) || (await inertNow($)) || !(await mirrorEnabled($))) return
+  if ((await heldKey($)) || (await heldApproval($)) || (await heldSignIn($))) return
+  if (await rebindOnce($)) await log($, 'heartbeat: the seat was re-opened')
+}
+// a heartbeat: after the heal and the fetch, is the seat still unreachable? Then LOST_LINE goes into the next prompt's context, once per heartbeat.
+async function connectionLost($: any): Promise<boolean> {
+  if (needsDomain || (!domainRef && !sessionRecord?.domain)) return false
+  if (!(await mirrorEnabled($)) || (await inertNow($))) return false
+  return (!legacy && !(await heldKey($))) || lastFetchRefused
+}
+async function noteConnection($: any, _fetched: boolean, now: number) {
+  if (!(await connectionLost($))) {
+    if (lostSince !== undefined) await log($, 'heartbeat: the connection to the seat is back')
+    lostSince = undefined; lostBeat = undefined
+    return
+  }
+  lostSince ??= now; lostBeat = beatNo
+  await log($, `heartbeat: the connection to the seat is lost since ${clockText(lostSince)}${lastFetchRefused ? ' (the fetch was refused)' : ' (no session key)'}`)
+  try { $.ui.toast(LOST_LINE) } catch { /* no toast on this surface */ }
 }
 async function wakeOnInbox($: any) {
   if (await inertNow($)) return
@@ -2462,20 +2620,22 @@ async function wakeOnInbox($: any) {
   const now = await nowMs($)
   sibWakeAt = sibWakeAt.filter((t) => now - t < SIB_WAKE_WINDOW_MS)
   const hold = sibWakeAt.length >= SIB_WAKE_MAX
-  const { shown, total } = await takeInbox($, hold)
+  const nonce = Math.random().toString(36).slice(2, 10).padEnd(4, '0')
+  const { shown, total, repeat } = await takeInbox($, hold, { nonce, at: now })
   if (hold && !sibHeldTold) { sibHeldTold = true; await log($, `inbox wake: ${sibWakeAt.length} wakes by messages of this seat's other sessions within 10 minutes; further ones wait for the next prompt`) }
   if (!hold) sibHeldTold = false
   if (!shown.length) return
   wakeQueued = true
-  const cur: WakeSubmit = { shown, startedAt: now, abandoned: false }
+  const cur: WakeSubmit = { shown, startedAt: now, abandoned: false, nonce }
   wakeSubmit = cur
   try {
-    await $.prompt.submit({ text: wakeText(shown, total) })
+    await $.prompt.submit({ text: wakeText(shown, total, repeat) + wakeTag(nonce) })
     if (cur.abandoned) return   // released after 15 minutes: its messages were told again and another wake may be under way
+    resolvedWakes.add(nonce)
     wakeHungAt = undefined
     if (shown.some((m) => m.sib)) sibWakeAt.push(now)
     wakesSent++
-    await log($, `inbox wake: ${total} new message(s) started a turn`)
+    await log($, `inbox wake ${nonce}: ${total} new message(s) submitted${repeat ? ` (repeat ${repeat})` : ''}`)
   } catch (err: any) {
     if (cur.abandoned) return
     await untellShown($, shown)
@@ -2591,7 +2751,7 @@ async function wakeStatusLine($: any): Promise<string> {
   const last = wakeBeatAt === undefined ? 'none yet' : `${clockText(wakeBeatAt)} (${Math.round((h.ageMs ?? 0) / 1000)} s ago)`
   if (h.state === 'off') return `inbox wake: off (${h.text})`
   if (h.state === 'stopped') return `inbox wake: STOPPED, ${h.text} (last ${wakeBeatAt === undefined ? 'none' : clockText(wakeBeatAt)})`
-  return `inbox wake: ok, last timer fetch ${last}, wakes ${wakesSent}`
+  return `inbox wake: ok, last timer fetch ${last}, wakes ${wakesSent}, heartbeat every ${HEARTBEAT_MS / 60000} min (last ${lastHeartbeatAt === undefined ? 'none yet' : clockText(lastHeartbeatAt)}), repeats ${repeatsSent}${lostSince !== undefined ? `, CONNECTION TO THE SEAT LOST since ${clockText(lostSince)}` : ''}`
 }
 async function statusText($: any): Promise<string> {
   const pct = await contextPercent($)
@@ -3176,6 +3336,7 @@ async function diagnose($: any): Promise<Record<string, unknown>> {
     keyRecovery: recovery ? { renewed: recovery.renewed, lastAt: new Date(recovery.at).toISOString(), failed: !recovery.ok } : null, bindProblem: bindProblem?.code ?? null,
     mirror: { on: mirror, lastSentAt: lastMirrorAt ?? null, lastError: lastMirrorError ?? null },
     inboxWake: { state: wh.state, lastFetchAt: wakeBeatAt === undefined ? null : new Date(wakeBeatAt).toISOString(), ageSeconds: wh.ageMs === undefined ? null : Math.round(wh.ageMs / 1000) },
+    heartbeat: { everyMinutes: HEARTBEAT_MS / 60000, lastAt: lastHeartbeatAt === undefined ? null : new Date(lastHeartbeatAt).toISOString(), repeats: repeatsSent, connectionLostSince: lostSince === undefined ? null : new Date(lostSince).toISOString() },
     briefingLoadedAt: briefing?.loadedAt ?? null,
     duplicates: copies, updateAvailable: latest, ...(latest ? { updateStep: updateNotice(latest, VERSION, UPDATE_BASE, sf.kind) } : {}),
     problems,
@@ -3271,6 +3432,7 @@ async function activateSession($: any, full: boolean) {
   await migrateLegacyOutbox($)
   await loadCache($, false)
   if (healthSid !== sid) { healthSid = sid; activatedAt = await nowMs($) }   // N2: /clear gives a new session id and no session.start, while the module timer keeps beating: only the grace restarts
+  markHeartbeatDue()   // 0.27.17: every activation (start, lazy start, wake on) runs a heartbeat in the next timer round
   if (!full) { await armWakeTimer($, false); return }
   timersSid = sid
   await armWakeTimer($, true)
@@ -3693,6 +3855,7 @@ export const register: Register = (on, opts) => {
     await ensureStarted($)   // 0.26.0 (P3): a session without a completed start is started now (probe, state, activity decision)
     await scanCopies($, true)   // 0.26.0 (P8): other kinitro.ai plugin copies; a newer one silences this copy (inertNow)
     if (await inertNow($)) return next(e)   // inert: a headless session not woken, or switched off
+    { const nonce = wakeNonceOf(String(e.text ?? '')); if (nonce) await confirmWake($, nonce, 'prompt') }   // 0.27.17: the woken turn starts
     // 0.25.0 (R3-R6, R9): on the device path the first user turn signs in (or asks for the email once); each turn while the
     // sign-in is pending looks again (at most 3 s) and tells the agent the link; a code typed here is not mirrored
     const signInBlocks: string[] = []
@@ -3827,6 +3990,8 @@ export const register: Register = (on, opts) => {
       const { shown, total } = await takeInbox($)
       if (shown.length) { blocks.push(inboxBlock(shown, total)); injected.push('Chat inbox') }
     }
+    // 0.27.17: a seat the heartbeat could not re-open is said in ONE line, at most once per heartbeat
+    if (lostBeat !== undefined && lostToldBeat !== lostBeat && (await connectionLost($))) { blocks.push(LOST_LINE); injected.push('Connection lost'); lostToldBeat = lostBeat }
     let domainLine = ''
     if (needsDomain) { /* domain block above */ }
     else if (domainRef) {
@@ -3978,6 +4143,7 @@ export const register: Register = (on, opts) => {
   on('turn.complete', async ($, e, next) => {
     if (await inertNow($)) return next(e)   // inert: build switched off, or a headless session
     if (e.agentId) return next(e)
+    for (const nonce of [...resolvedWakes]) await confirmWake($, nonce, 'turn complete')   // 0.27.17: a host that ran the woken turn without its prompt hook
     // item 4075: the prompts of this turn are taken before the downstream hooks run, so a prompt that arrives meanwhile belongs to the next turn
     await loadPending($)
     const taken = pending.filter((p) => !p.signInCode)   // 0.25.0 (R9): a sign-in code typed in the chat never reaches the outbox
