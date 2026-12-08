@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, kst } from './world'
 import { kinitroPrefixesOf, resolveKinitroTools } from '../hooks/register'
 
 // 0.26.0 (item 4.2.1-4672 P5): one plugin for Prod and Test. The session's environment (default Prod; KINITRO_AI_ENV=TEST or the probe
@@ -17,7 +17,7 @@ describe('one plugin for Prod and Test (P5)', () => {
     makeWorld(on, { files: new Map(), cwd: '/w/b', root: '/w/b', sid: 'E1', tools: [seat(B), seat(DEV_TEST)] })
     const s = await probe($, 'status')
     expect(s).toContain(`kinitro.ai tools: ${B}* (source: bundled plugin server)`)
-    expect(JSON.parse(s).details[0]).toBe('kinitro 0.27.19')
+    expect(JSON.parse(s).details[0]).toBe('kinitro 0.27.20')
     const r: any = await ($ as any).tool.call({ tool: `${DEV_TEST}list-nodes` })
     expect(String(r.deny)).toBe('kinitro.ai Prod is active in this session.')
   })
@@ -26,7 +26,7 @@ describe('one plugin for Prod and Test (P5)', () => {
     const w = makeWorld(on, { files: new Map(), cwd: '/w/b', root: '/w/b', sid: 'E2', tools: [seat(B), seat(DEV_TEST), seat('mcp__kinitro_ai__'), 'mcp__kinitro_ai__list-nodes'], env: { KINITRO_AI_ENV: 'TEST' } })
     const s = await probe($, 'status')
     expect(s).toContain(`kinitro.ai tools: ${DEV_TEST}* (source: account connector (adopted))`)
-    expect(JSON.parse(s).details[0]).toBe('kinitro TEST 0.27.19')
+    expect(JSON.parse(s).details[0]).toBe('kinitro TEST 0.27.20')
     const prod: any = await ($ as any).tool.call({ tool: `${B}list-nodes` })
     expect(String(prod.deny)).toBe('kinitro.ai Test is active in this session.')
     const conn: any = await ($ as any).tool.call({ tool: 'mcp__kinitro_ai__list-nodes' })
@@ -35,7 +35,7 @@ describe('one plugin for Prod and Test (P5)', () => {
   })
 
   test('the probe action env switches the session; the switch drops the key, the binding and the approval state', async ($, on) => {
-    const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'E3' })
+    const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'E3' })
     w.verbs = { 'open-domain': () => ({ result: JSON.stringify({ status: 'ok', sessionKey: 'kss_env_key_1' }) }) }
     await ($ as any).tool.call({ tool: `${B}open-domain`, domain: 'dom-beta' })
     expect(await probe($, 'status')).toContain('session key held')
@@ -45,22 +45,22 @@ describe('one plugin for Prod and Test (P5)', () => {
     expect(s).not.toContain('session key held')
     expect(s).toContain('session: none yet')
     expect(s).toContain('briefing: MISSING')
-    expect(JSON.parse(s).details[0]).toBe('kinitro TEST 0.27.19')
+    expect(JSON.parse(s).details[0]).toBe('kinitro TEST 0.27.20')
     expect(w.files.get('/w/b/kinitro-ai-domain') ?? '').not.toContain('kss_')
     const back: any = await $.tool.call({ tool: 'mcp__kinitro__probe', action: 'env', value: 'prod' })
     expect(JSON.parse(String(back.result)).message).toBe('kinitro.ai Prod is active in this session. Choose a domain with /kinitro.')
-    expect(JSON.parse(await probe($, 'status')).details[0]).toBe('kinitro 0.27.19')
+    expect(JSON.parse(await probe($, 'status')).details[0]).toBe('kinitro 0.27.20')
   })
 
   test('the Test environment shows TEST in the prompt line; Prod shows no environment', async ($, on) => {
     const seen: string[] = []
     on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n')); return { text: e.text } })
-    makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'E4' })
+    makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'E4' })
     await $.prompt.submit({ text: 'a', origin: { kind: 'composer' } } as any)
     await $.tool.call({ tool: 'mcp__kinitro__probe', action: 'env', value: 'test' })
     await $.prompt.submit({ text: 'b', origin: { kind: 'composer' } } as any)
-    expect(seen[0]).toMatch(/^\[kinitro 0.27.19\] /)
-    expect(seen[1]).toMatch(/^\[kinitro TEST 0.27.19\] /)
+    expect(seen[0]).toMatch(/^\[kinitro 0.27.20\] /)
+    expect(seen[1]).toMatch(/^\[kinitro TEST 0.27.20\] /)
   })
 
   test('Cowork with Test adopts mcp__kinitro_ai_Test__ and not mcp__kinitro_ai__', async ($, on) => {

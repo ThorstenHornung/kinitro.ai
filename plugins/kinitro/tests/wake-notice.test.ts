@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, kst } from './world'
 import { wakeText, inboxBlock } from '../hooks/register'
 
 // kinitro 0.27.14 (PO 07.12.2026): the wake notice told the agent that a reply typed in the turn reaches the sender and that read-chat-tail
@@ -56,7 +56,7 @@ describe('wake notice (0.27.14)', () => {
     const prompts: any[] = []
     on('turn.complete', async () => ({ text: '' }))
     on('prompt.submit', async (_$: any, e: any) => { prompts.push(e); return { text: e.text } })
-    const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
+    const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
     const at = new Date().toISOString()
     w.verbs = { 'mirror-messaging': (args) => args.action !== 'fetch' ? { result: JSON.stringify({ status: 'ok', rowIds: ['r1'] }) } : {
       result: JSON.stringify({ status: 'ok', target: { agentNodeId: SEAT, chapterNodeId: CHAP, resolvedBy: 'seat' }, nextCursor: 'c1',

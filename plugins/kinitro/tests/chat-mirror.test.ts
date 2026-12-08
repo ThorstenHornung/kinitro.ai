@@ -1,7 +1,7 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { classifyOrigin, planTurn } from '../hooks/register'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 const PERSON = ['composer', 'bridge', 'slack-ping', 'sdk']
 const AGENT = ['peer', 'peer-send-message', 'coordinator', 'projects-relay', 'observer']
@@ -52,7 +52,7 @@ describe('planTurn (rule P3, P4 and the algorithm)', () => {
 })
 
 describe('turn.complete raised through the engine', () => {
-  const mk = (on: any) => { on('turn.complete', async () => ({ text: '' })); return makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' }) }
+  const mk = (on: any) => { on('turn.complete', async () => ({ text: '' })); return makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' }) }
   const done = { reason: 'answer', durationMs: 1, isAborted: false } as const
   test('sub agent turn queues nothing', async ($, on) => {
     const w = mk(on)
@@ -76,7 +76,7 @@ describe('prompt.submit raised through the engine (rule P3, P4, P5)', () => {
   const mk = (on: any) => {
     on('turn.complete', async () => ({ text: '' }))
     on('prompt.submit', async (_$: any, e: any) => ({ text: e.text }))
-    return makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
+    return makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
   }
   const done = { reason: 'answer', durationMs: 1, isAborted: false } as const
   const submit = ($: any, text: string, origin?: { kind: string }, agentId?: string) =>

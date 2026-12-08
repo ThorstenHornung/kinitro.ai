@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, kst, stateOf } from './world'
 import { keylessOpen, reopenAskText } from '../hooks/register'
 
 // 0.27.15 (item 4.2.1-5333): a cloud seat (CLAUDE_CODE_REMOTE=true: the device sign-in path) whose tool source is the account connector
@@ -18,7 +18,7 @@ const CLOUD = { CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_ENTRYPOINT: 'remote_desk
 const AUTO = { options: { signInPath: 'auto' }, timeoutMs: 20000 }
 const SEP = String.fromCharCode(10, 10)
 const REC = `/u/.kinitro-ai/sessions/${SID}.json`
-const CACHE = `/w/b/.kinitro-ai-briefing.${SID}.json`
+const CACHE = stateOf('/w/b', `.kinitro-ai-briefing.${SID}.json`)
 const REAUTH_WHERE = 'claude.ai: Settings > Connectors > kinitro_ai > Connect; Claude Code: /mcp, choose kinitro_ai, Authenticate'
 const REAUTH_ASK = `kinitro.ai refused open-domain without a session key: the kinitro.ai connector of this session is not authorised. Tell the user once, in this sentence: "Re-authorise the kinitro.ai connector (${REAUTH_WHERE}), then tell me." Do not ask for an email address, a password or a code.`
 const REAUTH_FIX = `Re-authorise the kinitro.ai connector: claude.ai Settings > Connectors > kinitro_ai > Connect (Claude Code: /mcp, choose kinitro_ai, Authenticate), then run /kinitro refresh.`
@@ -95,7 +95,7 @@ describe('seat self-reconnect after a restart (item 4.2.1-5333)', () => {
     const r = await call($)
     expect(r?.isError).toBeFalsy()
     expect(w.sent.filter((x) => x.verb === 'list-nodes').pop()!.args.domainRef).toBe(s.minted[0])
-    expect(String(w.files.get(`/w/b/kinitro-ai.${SID}.log`))).toContain('reopened methos as the seat Cloud Development C1, without a person (no session key was held)')
+    expect(String(w.files.get(stateOf('/w/b', `kinitro-ai.${SID}.log`)))).toContain('reopened methos as the seat Cloud Development C1, without a person (no session key was held)')
     expect(keyFiles(w)).toEqual([])
   })
 
@@ -335,7 +335,7 @@ describe('the recorded seat is restored after a restart, on every path (0.27.16)
     const ctx: string[] = []
     on('prompt.submit', async (_$: any, e: any) => { ctx.push((e.context ?? []).join(SEP)); return { text: e.text } })
     on('turn.complete', async () => ({ text: '' }))
-    const files: [string, string][] = [[REC, rec], ['/w/b/.kinitro-ai-domain', 'methos\n'], ['/u/.kinitro-ai/agent', OTHER], ...extra]   // the seat setting file names another seat
+    const files: [string, string][] = [[REC, rec], [kst('/w/b/.kinitro-ai-domain'), 'methos\n'], ['/u/.kinitro-ai/agent', OTHER], ...extra]   // the seat setting file names another seat
     const w = makeWorld(on, { files: new Map(files), cwd: '/w/b', root: '/w/b', sid: SID, verbs: server(s) as any })
     return Object.assign(w, { ctx })
   }

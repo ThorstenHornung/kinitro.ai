@@ -1,6 +1,6 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 import { COWORK_CONNECT, TEST_ADD } from '../hooks/register'
 
 // 0.26.1: the Test server is no longer bundled (a tester adds it); Cowork texts never suggest the email-code sign-in; a later success clears
@@ -84,7 +84,7 @@ describe('Cowork texts (B)', () => {
 
 describe('stale band note (C)', () => {
   test('a later successful binding clears the note of a failed one; control: the note is there before', async ($, on) => {
-    const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'B1' })
+    const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'B1' })
     w.verbs = { 'current-seat': () => ({ result: 'boom', isError: true }) }
     await probe($, 'set-domain', { domain: 'beta' })
     expect(json(await probe($, 'status')).details.join('\n')).toMatch(/band note: kinitro\.ai could not bind beta/)
@@ -100,7 +100,7 @@ describe('persona label after a reload (D)', () => {
     on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n\n')); return { text: e.text } })
     on('session.turns', async () => ({ value: 3 }))
     on('session.compact', async (_$: any, e: any) => ({ messages: e.messages.slice(-1), tokensBefore: 10, tokensAfter: 1 }))
-    makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n'], [sf('/w/b/.kinitro-ai-state.json', 'R1'), JSON.stringify({ compactedPending: true, compactSid: 'OLD', compactions: 1 })]]), cwd: '/w/b', root: '/w/b', sid: 'R1' })
+    makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [sf('/w/b/.kinitro-ai-state.json', 'R1'), JSON.stringify({ compactedPending: true, compactSid: 'OLD', compactions: 1 })]]), cwd: '/w/b', root: '/w/b', sid: 'R1' })
     await submit($)
     expect(seen[0]).toContain('Persona (session start)')
     expect(seen[0]).not.toContain('after compaction')

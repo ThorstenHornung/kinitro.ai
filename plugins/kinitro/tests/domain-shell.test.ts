@@ -1,6 +1,6 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // 0.22.0: the domain view opens the shell of the domain (open-page target 'shell'); a server that does not know the
 // target answers page_link_bad_target and the plugin asks once more without a target.
@@ -15,7 +15,7 @@ const BAD_TARGET = refuse('open-page: {"error":"page_link_bad_target","message":
 const BUNDLED_TOOLS = ['mcp__plugin_kinitro_kinitro_ai__current-seat', 'mcp__plugin_kinitro_kinitro_ai__open-page']
 
 const bound = (on: any, verbs: Record<string, (args: Record<string, unknown>) => unknown>) =>
-  makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S3', tools: BUNDLED_TOOLS, verbs })
+  makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S3', tools: BUNDLED_TOOLS, verbs })
 
 const openPages = (w: ReturnType<typeof makeWorld>) => w.sent.filter((c) => c.verb === 'open-page')
 

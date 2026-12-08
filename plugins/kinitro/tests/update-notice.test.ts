@@ -1,7 +1,7 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { compareVersions, publishedVersion, updateNotice } from '../hooks/register'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // Update notice (PO 2026-10-16): at the first prompt the plugin reads the published marketplace.json on the download page
 // (at most once per 24 h, 2.5 s, silent on error) and tells a newer version in one line.
@@ -13,7 +13,7 @@ const mk = (on: any, answer: () => unknown, files: [string, string][] = [], turn
   on('session.turns', async () => ({ value: turns }))
   on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n')); return { text: e.text } })
   on('http.fetch', async (_$: any, e: any) => { fetched.push(e.url); return { value: await answer() } })
-  const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n'], ...files]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
+  const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], ...files]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
   return { w, seen, fetched }
 }
 const ok = (version: string) => () => ({ status: 200, ok: true, headers: {}, text: market(version) })
@@ -37,7 +37,7 @@ describe('update notice', () => {
     await probe($, 'reload')
     await $.prompt.submit({ text: 'a', origin: { kind: 'composer' } } as any)
     expect(fetched).toEqual([PAGE + 'marketplace.json'])
-    expect(seen[0]).toContain(`kinitro 0.28.0 is available (you run 0.27.19). Claude Code: run /kinitro update.`)   // 0.26.0 (P8): the notice names the step of the surface (here a terminal session)
+    expect(seen[0]).toContain(`kinitro 0.28.0 is available (you run 0.27.20). Claude Code: run /kinitro update.`)   // 0.26.0 (P8): the notice names the step of the surface (here a terminal session)
   })
   test('equal: no notice', async ($, on) => {
     const { seen, fetched } = mk(on, ok('0.23.2'))

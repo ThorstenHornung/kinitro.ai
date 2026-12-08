@@ -55,7 +55,7 @@ One kinitro.ai connection can serve several domains, for example two agents of t
 |---|---|
 | The session already has a domain (its session record) | Uses it, whatever the current folder says. |
 | The connection serves one approved domain | Uses it. Nothing to set. |
-| New session, several approved domains, folder default `.kinitro-ai-domain` in the session's home folder | Uses that slug (the last domain chosen in this folder). |
+| New session, several approved domains, folder default `.kinitro-ai-domain` of the session's home folder (kept under `~/.kinitro-ai/folders/<key>/`, see [Local files](#local-files)) | Uses that slug (the last domain chosen in this folder). |
 | New session, several approved domains, no file | Stops retrying, shows `domain: NOT SET` in the `probe` status and asks you to choose (below). |
 
 **The domain belongs to the session, not to the folder.** At its first start each session gets a record in a fixed place, `~/.kinitro-ai/sessions/<session id>.json` (`%USERPROFILE%` on Windows). The record holds the session's **home folder** (the project root, or the working directory where there is none) and its domain. The folder default is read only for a session that has no domain yet. If the working directory changes later, for example through a `cd` in the main session, the binding stays, the hook process may even restart in the new folder, and the plugin only logs `working folder changed to <folder> (folder default <slug>); the session keeps <slug>`. The `probe` status shows the session home and the record.
@@ -111,7 +111,7 @@ An agent instruction is appended below the general text under the heading **Agen
 
 ## Local files
 
-The plugin keeps its files in the session's **home folder** (see [Choosing the domain](#choosing-the-domain)), not in the current working directory, so a `cd` never splits or swaps them. The session record lives in `~/.kinitro-ai/sessions/<session id>.json`.
+The plugin keeps its files **outside the work tree** (from 0.27.20, item 4.2.1-5445; before, they were written into the working folder, which in a cloud session is the repository checkout, and showed up untracked in `git status`). The per-folder files below live in `~/.kinitro-ai/folders/<key>/` (`%USERPROFILE%` on Windows), under the same names; `<key>` is a short stable hash of the session's **home folder** (see [Choosing the domain](#choosing-the-domain)): 16 hex digits, FNV-1a 64 over the absolute path (forward slashes, no trailing slash). The home folder, not the current working directory, decides, so a `cd` never splits or swaps them, and every folder has its own set. The session record lives in `~/.kinitro-ai/sessions/<session id>.json`. A start moves the files an older version left in the working folder to the new place (or deletes them when the new place has them); only the plugin's exact names are touched. Without a user home the files stay in the working folder and the plugin appends its patterns to `<git dir>/info/exclude` (once, in a git work tree only, never `.gitignore`). The file names in the table are relative to that place.
 
 | File | Content | Safe to delete? |
 |---|---|---|
@@ -134,7 +134,7 @@ The cache holds the briefing text. Do not commit these files to a repository. Th
 
 - `/kinitro <slug>` binds the session to that domain.
 - `/kinitro` alone asks which domain: pick an approved one and it is bound at once, or pick **Approve another domain**. That opens the kinitro.ai domain selection (in the browser pane if there is one, else as a link); choose there, press **Switch**, then **Confirm my choice** in the chat. Either way the plugin stores the choice, opens the domain view in the browser pane, and the agent confirms the domain by name.
-- Binding writes the session record and `.kinitro-ai-domain` (through `probe` `set-domain`; without the plugin's tool, the agent writes the folder file and `.kinitro-ai-pending`, which the plugin looks for in the session home and in the current folder).
+- Binding writes the session record and `.kinitro-ai-domain` (through `probe` `set-domain`; without the plugin's tool, the agent writes the slug to `~/.kinitro-ai/pending` (0.27.20; before, `.kinitro-ai-pending` in the working directory), which the plugin reads at the next prompt).
 
 The status is shown by `probe` with action `status`:
 

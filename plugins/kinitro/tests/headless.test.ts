@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, sf } from './world'
+import { makeWorld, sf, kst } from './world'
 import { headlessDecision } from '../hooks/register'
 
 // Item 4.2.1-3696 criterion 6 (PO 20.10.2026 10:22): in a session with isInteractive === false (claude -p, build and worker
@@ -8,6 +8,7 @@ import { headlessDecision } from '../hooks/register'
 // for the model and mirrors nothing. At most one log line goes into the person's folder (~/.kinitro-ai/headless.log), never
 // into the working folder.
 const done = { reason: 'answer', durationMs: 1, isAborted: false } as const
+const STATE_FILES = (files: Map<string, string>) => [...files.keys()].filter((f) => f.startsWith('/u/.kinitro-ai/folders/')).sort()   // 0.27.20: the plugin's per-folder files
 const CWD_FILES = (files: Map<string, string>) => [...files.keys()].filter((f) => f.startsWith('/w/')).sort()
 
 const mk = (on: any, env?: Record<string, string>) => {
@@ -15,7 +16,7 @@ const mk = (on: any, env?: Record<string, string>) => {
   on('tool.register', async (_$: any, e: any) => { registered.push(String(e.name)); return { value: undefined } })
   on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n')); return { text: e.text } })
   on('turn.complete', async () => ({ text: '' }))
-  const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'H1', ...(env ? { env } : {}) })
+  const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'H1', ...(env ? { env } : {}) })
   return { w, seen, registered }
 }
 const run = async ($: any, interactive: boolean) => {
@@ -36,11 +37,12 @@ describe('headless sessions (item 4.2.1-3696 criterion 6)', () => {
     expect(seen.join('\n')).not.toContain('kinitro')                              // no context, no second-connection note
   })
 
-  test('H1 control: the same run in an interactive session does the work (state file in the working folder, current-seat called)', async ($, on) => {
+  test('H1 control: the same run in an interactive session does the work (state file under the home folder, current-seat called)', async ($, on) => {
     const { w, seen, registered } = mk(on)
     await run($, true)
     expect(w.sent.length).toBeGreaterThan(0)
-    expect(CWD_FILES(w.files).some((f) => f.includes('.kinitro-ai-') || /kinitro-ai.[^/]*.log$/.test(f))).toBe(true)
+    expect(STATE_FILES(w.files).some((f) => f.includes('.kinitro-ai-') || /kinitro-ai.[^/]*.log$/.test(f))).toBe(true)
+    expect(CWD_FILES(w.files).filter((f) => /kinitro-ai/.test(f))).toEqual([])   // and none of them in the working folder
     expect(registered).toContain('probe')
     expect(seen.join('\n')).toContain('kinitro')
   })

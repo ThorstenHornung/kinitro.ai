@@ -1,7 +1,7 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { CHAT_TAIL_BEGIN, CHAT_TAIL_END, chatTailBlock, contextReminder, memoryStartBlock, parseTodos, todoAgeMs, todoDelta, todoDeltaBlock, todoPushLine, todoSnapshot } from '../hooks/register'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // 0.23.1 (PO 2026-10-16): todo housekeeping, chat tail. 0.27.0 (item 4.2.1-4316): the todos come in full once per context in the start block (R1), every other prompt carries the delta only (R3)
 const NOW = Date.UTC(2026, 9, 16, 2, 30)   // 16.10.2026 02:30 UTC
@@ -71,7 +71,7 @@ describe('todo list through prompt.submit', () => {
     on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n\n')); return { text: e.text } })
     on('session.compact', async (_$: any, e: any) => ({ messages: e.messages.slice(-1), tokensBefore: 10, tokensAfter: 1 }))
     return makeWorld(on, {
-      files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S7',
+      files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S7',
       // 0.27.0 (R11): the plugin's reads name no node; an unwritten notes set answers status not_found
       verbs: { 'load-node-content': (a: any) => a.contentTypeCode === 'memory-instruction' ? { result: JSON.stringify({ contentTypeCode: 'memory-instruction', body: todo.get() }) } : { result: JSON.stringify({ status: 'not_found', contentTypeCode: a.contentTypeCode }) } },
     })
@@ -189,7 +189,7 @@ describe('compaction cycle (review of the agent 101 draft)', () => {
     on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n\n')); return { text: e.text } })
     on('session.compact', async (_$: any, e: any) => ({ messages: e.messages.slice(-1), tokensBefore: 10, tokensAfter: 1 }))
     return makeWorld(on, {
-      files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S8',
+      files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S8',
       verbs: {
         'get-briefing': () => ({ result: JSON.stringify({ status: 'ok', instructions: G }) }),
         'load-node-content': () => ({ result: JSON.stringify({ contentTypeCode: 'other', body: null }) }),
@@ -265,7 +265,7 @@ describe('chat tail at session start and after compaction (PO 2026-10-16)', () =
     on('session.turns', async () => ({ value: ctx.turns }))
     on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n\n')); return { text: e.text } })
     on('session.compact', async (_$: any, e: any) => ({ messages: e.messages.slice(-1), tokensBefore: 10, tokensAfter: 1 }))
-    return makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S10',
+    return makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S10',
       verbs: { 'read-chat-tail': () => ctx.fail ? { result: JSON.stringify({ status: 'error', error: 'chat_no_active_chapter' }) } : { result: JSON.stringify({ status: 'ok', messages: msgs(4) }) } } })
   }
   test('present at the first turn and after compaction, absent on normal turns', async ($, on) => {

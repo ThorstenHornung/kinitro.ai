@@ -26,7 +26,7 @@
 | `.kinitro-ai-outbox.json` | Prompts and answers waiting to be sent (at most 200 turns). |
 | `.kinitro-ai-inbox.json` | New messages fetched from the agent's chat. |
 
-The files sit in the working directory of the Claude session. The briefing cache holds your instruction texts. The outbox and inbox hold prompts, answers and chat messages: treat them like the conversation itself. Treat the briefing cache as internal. Do not commit these files and do not share them outside your organization. You can delete them at any time. They are rebuilt.
+From 0.27.20 the files sit in `~/.kinitro-ai/folders/<key>/` in your home folder, one directory per working folder, not in the working directory of the Claude session (before, they were written next to your project files). Without a home folder they stay in the working folder and the plugin adds them to `<git dir>/info/exclude`. The briefing cache holds your instruction texts. The outbox and inbox hold prompts, answers and chat messages: treat them like the conversation itself. Treat the briefing cache as internal. Do not commit these files and do not share them outside your organization. You can delete them at any time. They are rebuilt.
 
 ## What is not covered here
 

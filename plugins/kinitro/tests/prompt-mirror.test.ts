@@ -1,6 +1,6 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // Item 4.2.1-4075: the prompts a person types reach the agent's kinitro.ai chat once, before the answer of their turn; a prompt that
 // came from the kinitro.ai chat is not mirrored again; schedules, loops, wake-ups, task notifications and system reminders are not
@@ -10,7 +10,7 @@ const PROMPTS = sf('/w/b/.kinitro-ai-prompts.json', 'S9')
 const mk = (on: any, files: Array<[string, string]> = [], inbox: Array<Record<string, unknown>> = [], atClose?: ($: any, e: any) => Promise<void>) => {
   on('turn.complete', async ($: any, e: any) => { await atClose?.($, e); return { text: '' } })
   on('prompt.submit', async (_$: any, e: any) => ({ text: e.text }))
-  const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n'], ...files]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
+  const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], ...files]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
   w.verbs = {
     'mirror-messaging': (args) => ({ result: JSON.stringify(args.action === 'fetch' ? { status: 'ok', messages: args.cursor ? [] : inbox, nextCursor: 'c1' } : { status: 'ok', rowIds: ['r1', 'r2'] }) }),
   }

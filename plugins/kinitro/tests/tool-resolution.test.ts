@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { SIGNIN_NEEDED, resolveKinitroTools } from '../hooks/register'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, kst } from './world'
 
 const B = 'mcp__plugin_kinitro_kinitro_ai__'
 const U = 'mcp__kinitro_ai__'
@@ -30,7 +30,7 @@ describe('which kinitro.ai tools the plugin uses', () => {
 // The module's state persists in a file, so the integration cases are one test: the session changes as the user acts.
 test('the session follows the tool list: nothing visible, a second connection only (not used), then the authenticated bundled server', async ($, on) => {
   const clock = mock.clock(on)
-  const w = makeWorld(on, { files: new Map([['/w/.kinitro-ai-domain', 'beta\n']]), cwd: '/w', root: '/w', sid: 'T1', tools: [] })
+  const w = makeWorld(on, { files: new Map([[kst('/w/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w', root: '/w', sid: 'T1', tools: [] })
 
   // nothing visible: the status and the failed binding say exactly what to do
   const none = await probe($, 'reload')

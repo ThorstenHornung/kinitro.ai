@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst, stateOf } from './world'
 import { cacheMatchesSeat, cleanOldSessionFiles, sessionFileName } from '../hooks/register'
 
 // 0.27.8: all folder artifacts which describe one Claude session must use the
@@ -28,7 +28,7 @@ test('only the matching seat can migrate a shared briefing cache', () => {
 
 // ---- behaviour through the hooks ---------------------------------------------------------------------------------------------
 const done = { reason: 'answer', durationMs: 1, isAborted: false } as const
-const CACHE = '/w/b/.kinitro-ai-briefing.json'
+const CACHE = kst('/w/b/.kinitro-ai-briefing.json')
 const LIVE_DOWN = { 'get-briefing': () => ({ result: JSON.stringify({ status: 'ok', instructions: [] }) }) }   // the live load fails: only a cache could serve
 // the context of a prompt: the first place which looks at the disk cache once the seat can be asked (the live load is down in these tests)
 const typed = ($: any) => ($ as any).prompt.context({ blocks: [] })
@@ -37,7 +37,7 @@ const seatVerbs = (seat: string, extra: Record<string, (a: any) => unknown> = {}
   'current-seat': () => ({ result: JSON.stringify({ approved: [{ slug: 'beta', name: 'BETA' }], domain: { id: 'dom-beta' }, agentNode: { id: seat } }) }),
   ...extra,
 })
-const mk = (on: any, sid: string, seat: string, files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n']]), extra: Record<string, (a: any) => unknown> = {}) => {
+const mk = (on: any, sid: string, seat: string, files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), extra: Record<string, (a: any) => unknown> = {}) => {
   on('prompt.submit', async (_$: any, e: any) => ({ text: e.text }))
   on('turn.complete', async () => ({ text: '' }))
   on('tool.register', async () => ({ value: undefined }))
@@ -47,7 +47,8 @@ const mk = (on: any, sid: string, seat: string, files = new Map<string, string>(
   w.verbs = seatVerbs(seat, extra)
   return Object.assign(w, { clock })
 }
-const folder = (w: any): string[] => [...w.files.keys()].filter((f: string) => f.startsWith('/w/b/') && !f.endsWith('-domain')).sort()
+const STATE_DIR = stateOf('/w/b', '')
+const folder = (w: any): string[] => [...w.files.keys()].filter((f: string) => (f.startsWith('/w/b/') || f.startsWith(STATE_DIR)) && !f.endsWith('-domain')).sort()   // the work tree and the folder's state place
 const turn = async ($: any, id: string) => {
   await $.prompt.submit({ text: `typed ${id}`, origin: { kind: 'composer' } } as any)
   await $.turn.complete({ ...done, turnId: id, answer: `ans ${id}` } as any)
@@ -60,64 +61,64 @@ describe('two sessions in one folder (0.27.8)', () => {
     const filesA = folder(w)
     w.sid = 'SB'; w.verbs = seatVerbs('seat-hotfix')
     await probe($, 'reload'); await turn($, 't2')
-    for (const base of ['.kinitro-ai-briefing', '.kinitro-ai-state']) for (const sid of ['SA', 'SB']) expect(w.files.has(`/w/b/${base}.${sid}.json`)).toBe(true)
-    expect(w.files.has('/w/b/kinitro-ai.SA.log')).toBe(true)
-    expect(w.files.has('/w/b/kinitro-ai.SB.log')).toBe(true)
+    for (const base of ['.kinitro-ai-briefing', '.kinitro-ai-state']) for (const sid of ['SA', 'SB']) expect(w.files.has(stateOf('/w/b', `${base}.${sid}.json`))).toBe(true)
+    expect(w.files.has(kst('/w/b/kinitro-ai.SA.log'))).toBe(true)
+    expect(w.files.has(kst('/w/b/kinitro-ai.SB.log'))).toBe(true)
     expect(folder(w).filter((f) => !/\.(SA|SB)\./.test(f))).toEqual([])   // no shared name is left in the folder: inbox, outbox and prompts files included
     expect(filesA.every((f) => f.includes('.SA.'))).toBe(true)
-    expect(JSON.parse(w.files.get('/w/b/.kinitro-ai-briefing.SA.json')!).agentNodeId).toBe('seat-architect')
-    expect(JSON.parse(w.files.get('/w/b/.kinitro-ai-briefing.SB.json')!).agentNodeId).toBe('seat-hotfix')
-    expect(w.files.get('/w/b/kinitro-ai.SA.log')).not.toContain('seat-hotfix')
-    expect(w.files.get('/w/b/kinitro-ai.SB.log')).not.toContain('seat-architect')
+    expect(JSON.parse(w.files.get(kst('/w/b/.kinitro-ai-briefing.SA.json'))!).agentNodeId).toBe('seat-architect')
+    expect(JSON.parse(w.files.get(kst('/w/b/.kinitro-ai-briefing.SB.json'))!).agentNodeId).toBe('seat-hotfix')
+    expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).not.toContain('seat-hotfix')
+    expect(w.files.get(kst('/w/b/kinitro-ai.SB.log'))).not.toContain('seat-architect')
   })
 
   test('the inbox of a session is written under its own name and never to the shared one', async ($, on) => {
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n']])
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']])
     const msg = { at: '2026-11-30T10:00:00Z', from: 'person', text: 'hello seat', cursor: 'c1' }
     const w = mk(on, 'SA', 'seat-architect', files, { 'mirror-messaging': (a: any) => ({ result: JSON.stringify(a.action === 'fetch' ? { status: 'ok', messages: a.cursor ? [] : [msg], nextCursor: null } : { status: 'ok', rowIds: ['r1'] }) }) })
     await probe($, 'reload'); await turn($, 't1')
-    expect(w.files.has('/w/b/.kinitro-ai-inbox.json')).toBe(false)
-    expect(w.files.has('/w/b/.kinitro-ai-outbox.json')).toBe(false)
-    expect(w.files.has('/w/b/.kinitro-ai-prompts.json')).toBe(false)
-    expect(w.files.has('/w/b/.kinitro-ai-inbox.SA.json')).toBe(true)
+    expect(w.files.has(kst('/w/b/.kinitro-ai-inbox.json'))).toBe(false)
+    expect(w.files.has(kst('/w/b/.kinitro-ai-outbox.json'))).toBe(false)
+    expect(w.files.has(kst('/w/b/.kinitro-ai-prompts.json'))).toBe(false)
+    expect(w.files.has(kst('/w/b/.kinitro-ai-inbox.SA.json'))).toBe(true)
   })
 
   test('a session never loads a cache whose agentNodeId differs from its seat', async ($, on) => {
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n']])
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']])
     files.set(sf(CACHE, 'SA'), JSON.stringify({ raw: '## Persona\nHOTFIX cache', code: 'x', loadedAt: '2026-11-30T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-hotfix' }))
     const w = mk(on, 'SA', 'seat-architect', files, LIVE_DOWN)
     await typed($)
     expect(String((await probe($, 'status')))).not.toContain('HOTFIX cache')
-    expect(w.files.get('/w/b/kinitro-ai.SA.log')).toMatch(/briefing cache of seat seat-hotfix ignored, this session is seat seat-architect/)
+    expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).toMatch(/briefing cache of seat seat-hotfix ignored, this session is seat seat-architect/)
   })
 
   test('control: the cache of the own seat is used', async ($, on) => {
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n']])
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']])
     files.set(sf(CACHE, 'SA'), JSON.stringify({ raw: '## Persona\nown cache', code: 'x', loadedAt: '2026-11-30T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-architect' }))
     const w = mk(on, 'SA', 'seat-architect', files, LIVE_DOWN)
     await typed($)
-    expect(w.files.get('/w/b/kinitro-ai.SA.log') ?? '').not.toMatch(/briefing cache of seat .* ignored/)
+    expect(w.files.get(kst('/w/b/kinitro-ai.SA.log')) ?? '').not.toMatch(/briefing cache of seat .* ignored/)
   })
 
   test('the migration claims a matching legacy cache once', async ($, on) => {
     const own = JSON.stringify({ raw: '## Persona\nlegacy', code: 'x', loadedAt: '2026-11-29T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-architect' })
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n'], [CACHE, own]])
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [CACHE, own]])
     const w = mk(on, 'SA', 'seat-architect', files, LIVE_DOWN)
     await typed($)
-    expect(w.files.get('/w/b/kinitro-ai.SA.log')).toContain('briefing cache of seat seat-architect migrated from the shared file')   // claimed by this session
+    expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).toContain('briefing cache of seat seat-architect migrated from the shared file')   // claimed by this session
     expect(w.files.get(CACHE)).toBe('{}')            // emptied (the host has no delete): another session cannot claim it again
     w.sid = 'SB'; w.verbs = seatVerbs('seat-architect', LIVE_DOWN)
     await typed($)
-    expect(w.files.get('/w/b/kinitro-ai.SB.log') ?? '').not.toContain('migrated')
+    expect(w.files.get(kst('/w/b/kinitro-ai.SB.log')) ?? '').not.toContain('migrated')
   })
 
   test('the migration leaves a legacy cache of another seat alone', async ($, on) => {
     const foreign = JSON.stringify({ raw: '## Persona\nhotfix', code: 'x', loadedAt: '2026-11-29T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-hotfix' })
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n'], [CACHE, foreign]])
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [CACHE, foreign]])
     const w = mk(on, 'SC', 'seat-architect', files, LIVE_DOWN)
     await typed($)
     expect(w.files.get(CACHE)).toBe(foreign)         // left alone for its own seat
-    expect(w.files.get('/w/b/kinitro-ai.SC.log')).toContain('briefing cache of seat seat-hotfix ignored')
+    expect(w.files.get(kst('/w/b/kinitro-ai.SC.log'))).toContain('briefing cache of seat seat-hotfix ignored')
   })
 
   test('with no session id nothing of the session is written; it is written under the id once known', async ($, on) => {
@@ -139,85 +140,85 @@ const appendsOf = (w: any) => w.sent.filter((s: any) => s.verb === 'mirror-messa
 
 describe('review fixes (0.27.8)', () => {
   test('1. a current-seat that never answers does not stall the first prompt: the context renders without the cache after the deadline', async ($, on) => {
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n']])
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']])
     files.set(sf(CACHE, 'SA'), JSON.stringify({ raw: '## Persona\nown cache', code: 'x', loadedAt: '2026-11-30T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-architect' }))
     const w = mk(on, 'SA', 'seat-architect', files, { ...LIVE_DOWN, 'current-seat': NEVER })
     let settled = false
     const pending = Promise.resolve(typed($)).then(() => { settled = true })
     for (let i = 0; i < 100 && !settled; i++) { await new Promise((r) => setTimeout(r, 20)); await w.clock.advance(5000) }   // past the deadline of the seat lookup
     await pending                 // returns: nothing waits on the connector
-    expect(w.files.get('/w/b/kinitro-ai.SA.log')).toMatch(/cache seat lookup skipped: timeout/)
-    expect(w.files.get('/w/b/kinitro-ai.SA.log')).not.toMatch(/briefing from cache/)
+    expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).toMatch(/cache seat lookup skipped: timeout/)
+    expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).not.toMatch(/briefing from cache/)
   })
 
   test('2a. cleanup never deletes the files of the current session, however old; it deletes other old files', async () => {
     const OLD = '2026-10-01T00:00:00Z'
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-outbox.OLD1.json', JSON.stringify([outEntry('OLD1', 't', true)])]])
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-outbox.OLD1.json'), JSON.stringify([outEntry('OLD1', 't', true)])]])
     const deleted: string[] = []
     const $: any = {
       session: { id: async () => 'CUR', root: async () => '/w/b', cwd: async () => '/w/b' }, env: { get: async () => '/u' },
       fs: {
         exists: async (p: string) => files.has(p), read: async (p: string) => files.get(p) ?? '', write: async (p: string, t: string) => { files.set(p, t) },
         list: async () => [
-          { path: '/w/b/.kinitro-ai-state.CUR.json', mtime: OLD }, { path: '/w/b/.kinitro-ai-outbox.CUR.json', mtime: OLD }, { path: '/w/b/.kinitro-ai-prompts.CUR.json', mtime: OLD },
-          { path: '/w/b/.kinitro-ai-inbox.CUR.json', mtime: OLD }, { path: '/w/b/kinitro-ai.CUR.log', mtime: OLD },
-          { path: '/w/b/.kinitro-ai-state.OLD1.json', mtime: OLD }, { path: '/w/b/.kinitro-ai-outbox.OLD1.json', mtime: OLD },
+          { path: kst('/w/b/.kinitro-ai-state.CUR.json'), mtime: OLD }, { path: kst('/w/b/.kinitro-ai-outbox.CUR.json'), mtime: OLD }, { path: kst('/w/b/.kinitro-ai-prompts.CUR.json'), mtime: OLD },
+          { path: kst('/w/b/.kinitro-ai-inbox.CUR.json'), mtime: OLD }, { path: kst('/w/b/kinitro-ai.CUR.log'), mtime: OLD },
+          { path: kst('/w/b/.kinitro-ai-state.OLD1.json'), mtime: OLD }, { path: kst('/w/b/.kinitro-ai-outbox.OLD1.json'), mtime: OLD },
         ],
         delete: async (p: string) => { deleted.push(p) },
       },
     }
     await cleanOldSessionFiles($)
-    expect(deleted.sort()).toEqual(['/w/b/.kinitro-ai-outbox.OLD1.json', '/w/b/.kinitro-ai-state.OLD1.json'])
+    expect(deleted.sort()).toEqual([kst('/w/b/.kinitro-ai-outbox.OLD1.json'), kst('/w/b/.kinitro-ai-state.OLD1.json')])
   })
 
   test('2b. an old outbox that holds an unsent turn is kept; one with only sent turns goes', async () => {
     const OLD = '2026-10-01T00:00:00Z'
     const files = new Map<string, string>([
-      ['/w/b/.kinitro-ai-outbox.U1.json', JSON.stringify([outEntry('U1', 'a', true), outEntry('U1', 'b')])],
-      ['/w/b/.kinitro-ai-outbox.S1.json', JSON.stringify([outEntry('S1', 'a', true)])],
+      [kst('/w/b/.kinitro-ai-outbox.U1.json'), JSON.stringify([outEntry('U1', 'a', true), outEntry('U1', 'b')])],
+      [kst('/w/b/.kinitro-ai-outbox.S1.json'), JSON.stringify([outEntry('S1', 'a', true)])],
     ])
     const deleted: string[] = []
     const $: any = {
       session: { id: async () => 'CUR2', root: async () => '/w/b', cwd: async () => '/w/b' }, env: { get: async () => '/u' },
       fs: {
         exists: async (p: string) => files.has(p), read: async (p: string) => files.get(p) ?? '', write: async (p: string, t: string) => { files.set(p, t) },
-        list: async () => [{ path: '/w/b/.kinitro-ai-outbox.U1.json', mtime: OLD }, { path: '/w/b/.kinitro-ai-outbox.S1.json', mtime: OLD }],
+        list: async () => [{ path: kst('/w/b/.kinitro-ai-outbox.U1.json'), mtime: OLD }, { path: kst('/w/b/.kinitro-ai-outbox.S1.json'), mtime: OLD }],
         delete: async (p: string) => { deleted.push(p) },
       },
     }
     await cleanOldSessionFiles($)
-    expect(deleted).toEqual(['/w/b/.kinitro-ai-outbox.S1.json'])
+    expect(deleted).toEqual([kst('/w/b/.kinitro-ai-outbox.S1.json')])
   })
 
   test('3. while the session id is unknown nothing is read from the shared names: the seeded shared outbox, state and cache stay unused and untouched', async ($, on) => {
     const sharedOut = JSON.stringify([outEntry('X', 'old1')])
     const sharedState = JSON.stringify({ mirror: 'off' })
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n'], ['/w/b/.kinitro-ai-outbox.json', sharedOut], ['/w/b/.kinitro-ai-state.json', sharedState],
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [kst('/w/b/.kinitro-ai-outbox.json'), sharedOut], [kst('/w/b/.kinitro-ai-state.json'), sharedState],
       [CACHE, JSON.stringify({ raw: '## Persona\nshared', code: 'x', loadedAt: '2026-11-29T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-architect' })]])
     const w = mk(on, '', 'seat-architect', files, { 'mirror-messaging': () => ({ result: JSON.stringify({ status: 'ok', rowIds: ['r1'] }) }) })
     await probe($, 'reload'); await turn($, 't1')
     expect(appendsOf(w).some((s: any) => s.args.turnId === 'old1')).toBe(false)   // the shared outbox was not read and not flushed
-    expect(w.files.get('/w/b/.kinitro-ai-outbox.json')).toBe(sharedOut)
-    expect(w.files.get('/w/b/.kinitro-ai-state.json')).toBe(sharedState)
+    expect(w.files.get(kst('/w/b/.kinitro-ai-outbox.json'))).toBe(sharedOut)
+    expect(w.files.get(kst('/w/b/.kinitro-ai-state.json'))).toBe(sharedState)
     expect(folder(w).filter((f) => !f.endsWith('.kinitro-ai-outbox.json') && !f.endsWith('.kinitro-ai-state.json') && !f.endsWith('-briefing.json'))).toEqual([])
   })
 
   test('4. the unsent turns of this session move from the shared outbox into its own, once; the turns of other sessions stay', async ($, on) => {
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n'],
-      ['/w/b/.kinitro-ai-outbox.json', JSON.stringify([outEntry('SA', 't0', true), outEntry('SA', 't1'), outEntry('SB', 't9')])]])
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'],
+      [kst('/w/b/.kinitro-ai-outbox.json'), JSON.stringify([outEntry('SA', 't0', true), outEntry('SA', 't1'), outEntry('SB', 't9')])]])
     const w = mk(on, 'SA', 'seat-architect', files, { 'mirror-messaging': () => ({ result: JSON.stringify({ status: 'ok', rowIds: ['r1'] }) }) })
     await probe($, 'reload')
-    const own = JSON.parse(w.files.get('/w/b/.kinitro-ai-outbox.SA.json')!)
+    const own = JSON.parse(w.files.get(kst('/w/b/.kinitro-ai-outbox.SA.json'))!)
     expect(own.map((o: any) => o.turnId)).toEqual(['t1'])
-    expect(JSON.parse(w.files.get('/w/b/.kinitro-ai-outbox.json')!).map((o: any) => o.turnId)).toEqual(['t0', 't9'])
+    expect(JSON.parse(w.files.get(kst('/w/b/.kinitro-ai-outbox.json'))!).map((o: any) => o.turnId)).toEqual(['t0', 't9'])
     await probe($, 'reload')   // once: nothing is moved or duplicated again
-    expect(JSON.parse(w.files.get('/w/b/.kinitro-ai-outbox.SA.json')!).filter((o: any) => o.turnId === 't1')).toHaveLength(1)
-    expect(w.files.get('/w/b/kinitro-ai.SA.log')).toContain('1 unsent turn(s) moved from the shared outbox')
+    expect(JSON.parse(w.files.get(kst('/w/b/.kinitro-ai-outbox.SA.json'))!).filter((o: any) => o.turnId === 't1')).toHaveLength(1)
+    expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).toContain('1 unsent turn(s) moved from the shared outbox')
   })
 
   test('5. the shared legacy cache is examined once per session: later seat-unknown context renders ask current-seat no more, the state says so', async ($, on) => {
     const foreign = JSON.stringify({ raw: '## Persona\nhotfix', code: 'x', loadedAt: '2026-11-29T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-hotfix' })
-    const files = new Map<string, string>([['/w/b/.kinitro-ai-domain', 'beta\n'], [CACHE, foreign]])
+    const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [CACHE, foreign]])
     const w = mk(on, 'SA', 'seat-architect', files, LIVE_DOWN)
     const seatCalls = () => w.calls.filter((c) => c.startsWith('current-seat')).length
     await typed($)
@@ -225,7 +226,7 @@ describe('review fixes (0.27.8)', () => {
     expect(first).toBeLessThanOrEqual(1)
     await typed($); await typed($); await typed($)
     expect(seatCalls()).toBe(first)
-    expect(JSON.parse(w.files.get('/w/b/.kinitro-ai-state.SA.json')!).legacyCacheSid).toBe('SA')
+    expect(JSON.parse(w.files.get(kst('/w/b/.kinitro-ai-state.SA.json'))!).legacyCacheSid).toBe('SA')
     expect(w.files.get(CACHE)).toBe(foreign)   // the foreign cache is still left alone
   })
 })

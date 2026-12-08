@@ -1,6 +1,6 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // The chat mirroring switch (PO 2026-10-16): probe mirror on|off, default on, persisted in .kinitro-ai-state.json.
 // Off: no mirror-messaging call on any path (session start, prompt.submit, end of turn, compaction). On again: from the next turn, no backfill.
@@ -10,7 +10,7 @@ const mk = (on: any, files: [string, string][] = []) => {
   on('turn.complete', async () => ({ text: '' }))
   on('prompt.submit', async (_$: any, e: any) => ({ text: e.text }))
   on('session.compact', async (_$: any, e: any) => ({ messages: e.messages.slice(-1), tokensBefore: 10, tokensAfter: 1 }))
-  return makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n'], ...files]), cwd: '/w/b', root: '/w/b', sid: 'S7' })
+  return makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], ...files]), cwd: '/w/b', root: '/w/b', sid: 'S7' })
 }
 const mirrorCalls = (w: ReturnType<typeof makeWorld>) => w.sent.filter((s) => s.verb === 'mirror-messaging')
 const appends = (w: ReturnType<typeof makeWorld>) => mirrorCalls(w).filter((s) => s.args.action === 'append')

@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, stateOf } from './world'
 import { SEAT_KEY_MODE, SEAT_KEY_VAR, seatMirrorOffOf, keylessPath } from '../hooks/register'
 
 // 0.27.19 (item 4.2.1-5414, option B): a session a dispatcher starts without a person (a triggered cloud session) gets the key of a
@@ -128,7 +128,7 @@ describe('bound by seat key (item 4.2.1-5414)', () => {
     await start($)
     const st = await statusOf($)
     expect(st.mode).not.toBe(SEAT_KEY_MODE)
-    const log = String(w.files.get(`/w/b/kinitro-ai.${SID}.log`) ?? '')
+    const log = String(w.files.get(stateOf('/w/b', `kinitro-ai.${SID}.log`)) ?? '')
     expect(log).toContain(`${SEAT_KEY_VAR} is set but is not a session key; it is ignored`)
     expect(log).not.toContain('kss_short')
   })
@@ -143,7 +143,7 @@ describe('bound by seat key (item 4.2.1-5414)', () => {
     expect(st.details.join('\n')).toContain('sign-in path: connector (CLAUDE_CODE_REMOTE')
     expect(w.ctx.join('\n')).not.toContain('"sign-in", "email"')
     expect(JSON.stringify(st.problems)).not.toContain('email code')
-    expect(String(w.files.get(`/w/b/kinitro-ai.${SID}.log`) ?? '')).not.toContain('sign-in path device')
+    expect(String(w.files.get(stateOf('/w/b', `kinitro-ai.${SID}.log`)) ?? '')).not.toContain('sign-in path device')
   })
 
   test('SK8: the pure rules', () => {

@@ -24,6 +24,7 @@ Stand-down, two rules:
 """
 import json
 import os
+import re
 import sys
 import time
 
@@ -82,7 +83,7 @@ def save_state(session_id, state):
 
 CODE_ENTRYPOINTS = ("cli", "claude-desktop", "claude-vscode", "claude-jetbrains")
 SESSION_FILE_NAMES = (".kinitro-ai-state.%s.json", ".kinitro-ai-briefing.%s.json", ".kinitro-ai-inbox.%s.json",
-                      ".kinitro-ai.%s.log")    # per-session files of the kinitro plugin since 0.27.8, in the session's home folder
+                      ".kinitro-ai.%s.log")    # per-session files of the kinitro plugin since 0.27.8 (0.27.20: under ~/.kinitro-ai/folders/<key>/, before in the session's home folder)
 
 
 def code_session(env=None):
@@ -101,18 +102,33 @@ def code_session(env=None):
     return entry in CODE_ENTRYPOINTS or entry.startswith("sdk-")
 
 
+def folder_key(folder):
+    """The key of a working folder in ~/.kinitro-ai/folders/<key>/: FNV-1a 64 of the absolute path (forward slashes, no trailing
+    slash, drive letter lower case), 16 hex digits. The same function as folderHash in the kinitro plugin (0.27.20, item 4.2.1-5445)."""
+    p = re.sub(r"/+$", "", str(folder).replace("\\", "/")) or "/"
+    if re.match(r"^[A-Za-z]:", p):
+        p = p[0].lower() + p[1:]
+    h = 0xcbf29ce484222325
+    for b in p.encode("utf-8"):
+        h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return "%016x" % h
+
+
 def module_files_fresh(rec, session_id):
     """True when the kinitro plugin (0.27.8 and later) touched a per-session file of this session lately.
-    It writes no turnAt to the session record; its state files live in the home folder named by the record."""
+    It writes no turnAt to the session record; its state files live in the folder named by the record: from 0.27.20 under
+    ~/.kinitro-ai/folders/<key of the home folder>/, before in the home folder itself (both are looked at)."""
     home = rec.get("home")
     if not home or not isinstance(home, str):
         return False
-    for pattern in SESSION_FILE_NAMES:
-        try:
-            if (time.time() - os.path.getmtime(os.path.join(home, pattern % session_id))) <= FRESH_SECONDS:
-                return True
-        except Exception:
-            continue
+    folders = (os.path.join(os.path.expanduser("~"), ".kinitro-ai", "folders", folder_key(home)), home)
+    for folder in folders:
+        for pattern in SESSION_FILE_NAMES:
+            try:
+                if (time.time() - os.path.getmtime(os.path.join(folder, pattern % session_id))) <= FRESH_SECONDS:
+                    return True
+            except Exception:
+                continue
     return False
 
 

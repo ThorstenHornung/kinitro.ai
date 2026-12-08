@@ -43,4 +43,4 @@ process nothing in any Claude Code session: terminal, desktop Code tab, IDE, hea
 the web (`CLAUDE_CODE_REMOTE=true`). The script exits at once, with no output, no fetch and no state write.
 Cowork (`remote_cowork`), claude.ai chats and a session with an unknown or missing entrypoint are briefed,
 unless the kinitro plugin is active in that session (its session record and a fresh per-session file in the
-record's home folder).
+record's home folder, or under `~/.kinitro-ai/folders/<key>/`, where the kinitro plugin keeps them from 0.27.20).

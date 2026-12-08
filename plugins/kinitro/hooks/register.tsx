@@ -71,7 +71,7 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.19'
+const VERSION = '0.27.20'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -91,6 +91,11 @@ const SNAPSHOT_FILE = `${F}-selection.json`   // approved slugs when the selecti
 const DOMAIN_FILE = `${F}-domain`                 // folder default: the last domain chosen in this folder; a NEW session starts with it
 const SESSION_DOMAIN_PREFIX = `${F}-domain.`      // + session id: written up to 0.19.x, still read once to adopt an older session's choice
 const SESSIONS_DIR = `${F}/sessions`              // under the user's home directory: one record per session id
+// 0.27.20 (item 4.2.1-5445): the per-folder files (every name above that starts with F, plus the log) live under the user's home, not in the work tree:
+// ~/.kinitro-ai/folders/<short hash of the working folder>/<same file name>. Without a user home they stay in the folder and git is told to ignore them.
+const FOLDERS_DIR = `${F}/folders`
+const PENDING_HOME_FILE = `${F}/pending`          // 0.27.20: where the /kinitro fallback writes the slug (the person's home, never the working directory)
+const EXCLUDE_LINES = [`${F}-*`, F.replace(/^\./, '') + '.log', F.replace(/^\./, '') + '.*.log']   // the plugin's own names, for <git dir>/info/exclude (fallback only)
 const NO_DOMAIN_ARG = new Set(['current-seat', 'list-domains', 'open-domain'])   // a server without session keys: verbs that take no domainRef
 // 0.24.0 (item 4.2.1-3590, PO 19.10.2026): the session key is mandatory. The plugin obtains it with open-domain when the
 // session binds, keeps it in $.state only (per Claude session; never in a file, the outbox, the log or $.store), adds it as
@@ -1169,6 +1174,79 @@ function joinPath(dir: string, name: string): string {
   return /[\\/]$/.test(dir) ? dir + name : `${dir}/${name}`
 }
 
+// ---- 0.27.20 (item 4.2.1-5445): the state of a working folder lives under the user's home --------------------------------------------------
+/** The key of a working folder: FNV-1a 64 of its absolute path (slashes forward, no trailing slash, drive letter lower case), 16 hex digits. kinitro-cloud computes the same. */
+export function folderHash(folder: string): string {
+  let p = String(folder).replace(/\\/g, '/').replace(/\/+$/, '') || '/'
+  if (/^[A-Za-z]:/.test(p)) p = p[0]!.toLowerCase() + p.slice(1)
+  let h = 0xcbf29ce484222325n
+  for (const b of new TextEncoder().encode(p)) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn }
+  return h.toString(16).padStart(16, '0')
+}
+async function userHomeOf($: any): Promise<string | undefined> {
+  try { return (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) || undefined } catch { return undefined }
+}
+/** ~/.kinitro-ai/folders/<hash>: the place of every per-folder file of `folder`; undefined when there is no user home. */
+async function folderStateDir($: any, folder: string): Promise<string | undefined> {
+  const uh = await userHomeOf($)
+  return uh ? joinPath(joinPath(uh, FOLDERS_DIR), folderHash(folder)) : undefined
+}
+/** The path of the per-folder file `name` of `folder`. Without a user home the old place (in the folder) is answered, and git is told to ignore it. */
+async function folderFile($: any, folder: string, name: string): Promise<string> {
+  const dir = await folderStateDir($, folder)
+  if (dir) return joinPath(dir, name)
+  await ensureExcluded($, folder)
+  return joinPath(folder, name)
+}
+function resolvePath(base: string, rel: string): string {
+  const r = rel.replace(/\\/g, '/')
+  const parts = (r.startsWith('/') || /^[A-Za-z]:\//.test(r) ? r : `${base.replace(/\\/g, '/')}/${r}`).split('/')
+  const out: string[] = []
+  for (const x of parts) {
+    if (x === '' || x === '.') { if (out.length === 0) out.push(x); continue }
+    if (x === '..') { if (out.length > 1) out.pop(); continue }
+    out.push(x)
+  }
+  return out.join('/') || '/'
+}
+/** <git dir>/info/exclude of the work tree that holds `folder` (the folder or a parent has .git); undefined when it is no git work tree. `.git` may be a file (worktree, submodule): its
+ *  `gitdir:` line names the git dir, and a linked worktree's `commondir` names the dir that holds info/exclude (as `git rev-parse --git-path info/exclude` does). */
+export async function gitExcludePath($: any, folder: string): Promise<string | undefined> {
+  let dir = folder.replace(/\\/g, '/').replace(/\/+$/, '')
+  for (let i = 0; i < 40 && dir; i++) {
+    const dotGit = joinPath(dir, '.git')
+    let gitDir: string | undefined
+    try {
+      if (await $.fs.exists(joinPath(dotGit, 'HEAD'))) gitDir = dotGit
+      else if (await $.fs.exists(dotGit)) { const m = /^gitdir:\s*(.+?)\s*$/m.exec(String(await $.fs.read(dotGit))); if (m) gitDir = resolvePath(dir, m[1]!) }
+    } catch { /* not readable: not a git entry */ }
+    if (gitDir) {
+      const cd = await readFileTrim($, joinPath(gitDir, 'commondir'))
+      return joinPath(joinPath(cd ? resolvePath(gitDir, cd) : gitDir, 'info'), 'exclude')
+    }
+    const up = dir.replace(/\/[^/]*$/, '')
+    if (up === dir) break
+    dir = up
+  }
+  return undefined
+}
+const excludeDone = new Set<string>()
+/** The no-home fallback: the plugin's files stay in the work tree, so the plugin itself appends its patterns to <git dir>/info/exclude: once, only in a git work tree, never .gitignore. */
+async function ensureExcluded($: any, folder: string): Promise<void> {
+  if (excludeDone.has(folder)) return
+  excludeDone.add(folder)
+  try {
+    const p = await gitExcludePath($, folder)
+    if (!p) return
+    let text = ''
+    if (await $.fs.exists(p)) text = String(await $.fs.read(p))
+    const have = new Set(text.split(/\r?\n/).map((l) => l.trim()))
+    const add = EXCLUDE_LINES.filter((l) => !have.has(l))
+    if (add.length === 0) return
+    await $.fs.write(p, text + (text && !text.endsWith('\n') ? '\n' : '') + add.join('\n') + '\n')
+  } catch { /* best effort: an unreadable exclude file is never overwritten */ }
+}
+
 // the record of this session in the fixed place; created at the first start with the working folder of that moment
 async function sessionHome($: any): Promise<string> {
   if (homeDir) return homeDir
@@ -1190,10 +1268,10 @@ async function sessionHome($: any): Promise<string> {
   return homeDir
 }
 
-// absolute path of a local file in the session's home folder
+// absolute path of a per-folder file of the session's home folder (0.27.20: its state place under the user's home)
 async function at($: any, name: string): Promise<string> {
   const sid = SESSION_FILES.has(name) ? await syncSession($) : ''
-  return joinPath(await sessionHome($), sid ? sessionFileName(name, sid) : name)
+  return folderFile($, await sessionHome($), sid ? sessionFileName(name, sid) : name)   // 0.27.20: under the user's home (see folderFile)
 }
 
 // 0.27.8: the path of a session file, or undefined while the session id is unknown (readers return empty then; at() would answer the shared name)
@@ -1210,14 +1288,67 @@ async function writeSession($: any, name: string, text: string): Promise<void> {
 
 // Best-effort housekeeping: hosts which expose fs.list/delete let a new
 // session remove only this plugin's old session files from its home folder.
+// the exact names of the plugin's own per-session files (never a broad glob): .kinitro-ai-<briefing|state|inbox|outbox|prompts>.<sid>.json and kinitro-ai.<sid>.log
+const OWN_SESSION_FILE = (() => {
+  const stem = F.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const logStem = F.replace(/^\./, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`^${stem}-(?:briefing|state|inbox|outbox|prompts)\\.[^.]+\\.json$|^${logStem}\\.[^.]+\\.log$`)
+})()
+// the shared names of 0.27.7 and older, the folder default and the fallback files: every one named exactly
+const LEGACY_FIXED_NAMES = [DOMAIN_FILE, PENDING_VIEW_FILE, SNAPSHOT_FILE, CACHE_FILE, STATE_FILE, INBOX_FILE, OUTBOX_FILE, PROMPTS_FILE, LOG_FILE]
+
+// 0.27.20: the host's removal event is fs.remove (fs.delete is not on the event list of the plugin test host, so 0.27.8's cleanup may never have removed anything); fs.delete stays as the second try
+async function removeFile($: any, f: string): Promise<boolean> {
+  try { await $.fs.remove(f); return true } catch { /* not this host's verb */ }
+  try { await $.fs.delete(f); return true } catch { /* the host can delete nothing */ }
+  try { await $.fs.write(f, '') } catch { /* ignore */ }   // the host can delete nothing: emptied, so nothing is left to read
+  return false
+}
+
+/** 0.27.20 (item 4.2.1-5445): files of this plugin that an older version wrote into the working folder go to the folder's place under the user's home
+ *  (when that place has none of that name), else they are deleted. Only the exact names of the plugin (OWN_SESSION_FILE, LEGACY_FIXED_NAMES, this session's
+ *  domain file) are touched; a foreign file with a similar name never is. Without a user home nothing moves; git is told to ignore the files instead. */
+export async function migrateLegacyFolderFiles($: any): Promise<void> {
+  try {
+    const home = await sessionHome($)
+    const dir = await folderStateDir($, home)
+    if (!dir) { await ensureExcluded($, home); return }
+    const sid = await syncSession($)
+    const names = new Set<string>(LEGACY_FIXED_NAMES)
+    if (sid) { for (const n of SESSION_FILES) names.add(sessionFileName(n, sid)); names.add(SESSION_DOMAIN_PREFIX + sid) }
+    try {
+      for (const entry of ((await $.fs.list(home)) as any[]) ?? []) {
+        const path = typeof entry === 'string' ? entry : String(entry?.path ?? entry?.name ?? '')
+        const base = path.split(/[\\/]/).pop() ?? ''
+        if (OWN_SESSION_FILE.test(base)) names.add(base)
+      }
+    } catch { /* older hosts have no directory enumeration: the named files only */ }
+    let moved = 0, dropped = 0
+    for (const name of names) {
+      const legacy = joinPath(home, name)
+      let there = false
+      try { there = await $.fs.exists(legacy) } catch { /* ignore */ }
+      if (!there) continue
+      const target = joinPath(dir, name)
+      try {
+        if (!(await $.fs.exists(target))) {
+          const text = String(await $.fs.read(legacy))
+          if (text.trim()) { await $.fs.write(target, text); moved++ } else dropped++
+        } else dropped++
+      } catch { continue }   // the copy failed: the old file stays, the next start tries again
+      await removeFile($, legacy)
+    }
+    if (moved + dropped > 0) await log($, `state files of an older version in ${home}: ${moved} moved to ${dir}, ${dropped} deleted (the new place had them, or they were empty)`)
+  } catch (err: any) { await log($, `legacy file migration failed: ${String(err?.message ?? err).slice(0, 200)}`) }
+}
+
 export async function cleanOldSessionFiles($: any) {
   try {
     const home = await sessionHome($)
-    const entries: any[] = await $.fs.list(home)
+    const dir = (await folderStateDir($, home)) ?? home   // 0.27.20: the files are in the state place (the folder only when there is no user home)
+    const entries: any[] = await $.fs.list(dir)
     const cut = Date.now() - 14 * 24 * 3600 * 1000
-    const stem = F.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const logStem = F.replace(/^\./, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const own = new RegExp(`^${stem}-(?:briefing|state|inbox|outbox|prompts)\\.[^.]+\\.json$|^${logStem}\\.[^.]+\\.log$`)
+    const own = OWN_SESSION_FILE
     const sid = await syncSession($)
     for (const entry of entries ?? []) {
       const path = typeof entry === 'string' ? entry : String(entry?.path ?? entry?.name ?? '')
@@ -1225,13 +1356,13 @@ export async function cleanOldSessionFiles($: any) {
       if (sid && base.includes(`.${sid}.`)) continue   // 0.27.8: never the files of this session (a resumed session keeps its id)
       const mtime = Date.parse(String(typeof entry === 'object' ? entry.mtime ?? entry.modifiedAt ?? '' : ''))
       if (own.test(base) && !Number.isNaN(mtime) && mtime < cut) {
-        const full = path.includes('/') || path.includes('\\') ? path : joinPath(home, path)
+        const full = path.includes('/') || path.includes('\\') ? path : joinPath(dir, path)
         if (base.includes('-outbox.')) {   // an old outbox that still holds an unsent turn is kept
           let unsent = true
           try { unsent = (JSON.parse(String(await $.fs.read(full))) as OutEntry[]).some((o) => !o.sent) } catch { /* unreadable: keep it */ }
           if (unsent) continue
         }
-        await $.fs.delete(full)
+        await removeFile($, full)
       }
     }
   } catch { /* older hosts have no directory enumeration */ }
@@ -1286,7 +1417,7 @@ async function noteCwd($: any) {
   if (!cwd || cwd === lastSeenCwd) return
   lastSeenCwd = cwd
   if (cwd === home) { await log($, `working folder back to the session home ${home}`); return }
-  const other = await readFileTrim($, joinPath(cwd, DOMAIN_FILE))
+  const other = await readFileTrim($, await folderFile($, cwd, DOMAIN_FILE))
   await log($, `working folder changed to ${cwd}${other ? ` (folder default ${other})` : ''}; the session keeps ${sessionRecord?.domain ?? domainRef ?? 'its binding'} and its files in ${home}`)
 }
 
@@ -1613,7 +1744,7 @@ async function readDomainFile($: any): Promise<string | undefined> {
   try { sid = await $.session.id() } catch { /* ignore */ }
   let held: string | null = null
   try { held = await read($, boundA) } catch { /* ignore */ }
-  return held ?? (sid ? await readFileTrim($, joinPath(home, SESSION_DOMAIN_PREFIX + sid)) : undefined) ?? await readFileTrim($, joinPath(home, DOMAIN_FILE))
+  return held ?? (sid ? await readFileTrim($, await folderFile($, home, SESSION_DOMAIN_PREFIX + sid)) : undefined) ?? await readFileTrim($, await folderFile($, home, DOMAIN_FILE))
 }
 
 // what the agent tells the user: names only, no codes, ids or paths
@@ -2009,7 +2140,7 @@ async function loadCache($: any, ask = true) {
     // its seat before considering a disk cache; failure simply leaves cache
     // use to the normal briefing load.
     const sidNow = await syncSession($)
-    const legacyPath = joinPath(await sessionHome($), CACHE_FILE)
+    const legacyPath = await folderFile($, await sessionHome($), CACHE_FILE)   // 0.27.20: the shared name in the folder's state place
     const legacyOpen = legacyCacheSid !== sidNow && (await $.fs.exists(legacyPath))   // examined once per session
     if (ask && !keySeatId && seatAskedSid !== sidNow && ((await $.fs.exists(f)) || legacyOpen)) {   // the legacy shared cache counts too: the migration needs the seat
       seatAskedSid = sidNow   // at most one current-seat call per session for the cache, whatever it answers
@@ -2311,7 +2442,7 @@ async function migrateLegacyOutbox($: any) {
     const sid = await syncSession($)
     if (!sid || legacyOutboxSid === sid) return
     legacyOutboxSid = sid
-    const legacy = joinPath(await sessionHome($), OUTBOX_FILE)
+    const legacy = await folderFile($, await sessionHome($), OUTBOX_FILE)   // 0.27.20: the shared name in the folder's state place
     if (!(await $.fs.exists(legacy))) return
     const all = JSON.parse(await $.fs.read(legacy)) as OutEntry[]
     if (!Array.isArray(all)) return
@@ -2810,7 +2941,7 @@ async function signInLine($: any): Promise<string> {
 async function folderDomain($: any): Promise<string | undefined> {
   let cwd = ''
   try { cwd = await $.session.cwd() } catch { /* ignore */ }
-  return (cwd ? await readFileTrim($, joinPath(cwd, DOMAIN_FILE)) : undefined) ?? (await readFileTrim($, await at($, DOMAIN_FILE)))
+  return (cwd ? await readFileTrim($, await folderFile($, cwd, DOMAIN_FILE)) : undefined) ?? (await readFileTrim($, await at($, DOMAIN_FILE)))
 }
 
 // 0.27.0 (4696): which plugin is briefing, and a warning when kinitro-cloud has also been writing in this session
@@ -2853,7 +2984,7 @@ async function statusText($: any): Promise<string> {
     `briefing: ${!briefing && apS ? `pending approval (${apS.slug})` : briefing ? `domain ${briefing.domainCode ?? '?'} / agent ${briefing.agentCode ?? '?'} (${briefing.raw.length} chars, source ${briefing.source}, loaded ${briefing.loadedAt}, route ${route})` : `MISSING (${briefingError})`}`,
     `seat: ${seatName ?? briefing?.agentName ?? '-'}`,
     ...(recovery ? [`session key: renewed ${recovery.renewed} time(s), last ${clockText(recovery.at)}${recovery.ok ? '' : `, last attempt failed (${recovery.code})`}`] : []),
-    `domain: ${domainRef ?? (needsDomain ? 'NOT SET - ' + needsDomain : 'seat-bound connection')} · session home ${homeDir ?? '-'} · record ${recordPath ?? 'none (no user home or session id)'}`,
+    `domain: ${domainRef ?? (needsDomain ? 'NOT SET - ' + needsDomain : 'seat-bound connection')} · session home ${homeDir ?? '-'} · state files ${homeDir ? (await folderStateDir($, homeDir)) ?? `${homeDir} (no user home; git is told to ignore them)` : '-'} · record ${recordPath ?? 'none (no user home or session id)'}`,
     await toolsLine($),
     await sessionLine($),
     await signInLine($),
@@ -3574,6 +3705,7 @@ async function startSession($: any, info?: { isInteractive: boolean; surface: un
   }
   if (inert && (await wakeMode($)) !== 'on') { await registerWake($); return }   // P2: the one tool of an inert session
   await registerProbe($)
+  await migrateLegacyFolderFiles($)   // 0.27.20 (item 4.2.1-5445): files of an older version in the working folder move to the state place or go
   await cleanOldSessionFiles($)   // 0.27.8: only an active session touches the folder; a headless one writes nothing (the session record included)
   await activateSession($, !lazy)
 }
@@ -3994,12 +4126,13 @@ export const register: Register = (on, opts) => {
     const turns0 = await $.session.turns().catch(() => -1)
     // freshness: a new session always starts from kinitro.ai, later the copy is renewed daily (test mode: every 2 minutes)
     // the /kinitro fallback bound the domain while the plugin was still starting: finish it now (start package, domain view)
-    // the fallback writes into the agent's working directory: look in the session home and in the current folder
+    // the fallback (0.27.20: no longer the working directory) writes the slug in ~/.kinitro-ai/pending; the folder's own place is read too
     await noteCwd($)
     try {
       let cwd = ''
       try { cwd = await $.session.cwd() } catch { /* ignore */ }
-      const places = [await at($, PENDING_VIEW_FILE), ...(cwd ? [joinPath(cwd, PENDING_VIEW_FILE)] : [])]
+      const uh = await userHomeOf($)
+      const places = [await at($, PENDING_VIEW_FILE), ...(uh ? [joinPath(uh, PENDING_HOME_FILE)] : []), ...(cwd ? [await folderFile($, cwd, PENDING_VIEW_FILE)] : [])]
       for (const f of [...new Set(places)]) {
         if (!(await $.fs.exists(f))) continue
         const slug = String(await $.fs.read(f)).trim()

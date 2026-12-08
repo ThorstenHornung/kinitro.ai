@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { memoryStartBlock, rankNotes, ruleLine } from '../hooks/register'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // 0.27.0 (item 4.2.1-4316, D-MEMPUSH): one memory for every attached session. The kinitro memory comes ONCE per context (start, compaction, domain choice) as one block
 // ranked by the open work; every other prompt carries the rule line and the todo changes only; a failed read is tried again; the plugin names no node by code (R11).
@@ -37,7 +37,7 @@ const mk = (on: any, cfg: Cfg = {}) => {
   on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n\n')); return { text: e.text } })
   on('session.compact', async (_$: any, e: any) => ({ messages: e.messages.slice(-1), tokensBefore: 10, tokensAfter: 1 }))
   const w = makeWorld(on, {
-    files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: cfg.sid ?? 'S7',
+    files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: cfg.sid ?? 'S7',
     verbs: {
       'get-briefing': () => ({ result: JSON.stringify({ status: 'ok', instructions: cfg.instructions ?? INSTR('TURN-TEXT') }) }),
       'search-memory': () => ({ result: JSON.stringify({ topics: Array.from({ length: cfg.topics ?? 0 }, (_, i) => ({ topic: `t${i}`, entryCount: 1 })) }) }),

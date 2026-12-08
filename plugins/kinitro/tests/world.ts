@@ -3,8 +3,9 @@
 // directory and project root the test can move, a user home, and a kinitro.ai connector serving three domains.
 import { mock } from 'claude-code/testing'
 import { VARIANT } from '../hooks/variant'
+import { folderHash } from '../hooks/register'
 
-export type World = { files: Map<string, string>; cwd: string; root: string; sid: string; calls: string[]; tools?: string[]; prefixes: string[]; sent: Array<{ verb: string; args: Record<string, unknown> }>; verbs?: Record<string, (args: Record<string, unknown>) => unknown>; env?: Record<string, string> }
+export type World = { files: Map<string, string>; cwd: string; root: string; sid: string; calls: string[]; tools?: string[]; prefixes: string[]; sent: Array<{ verb: string; args: Record<string, unknown> }>; verbs?: Record<string, (args: Record<string, unknown>) => unknown>; env?: Record<string, string>; noList?: boolean; noRemove?: boolean }
 
 const DOMAINS = ['alpha', 'beta', 'gamma']
 
@@ -30,6 +31,16 @@ export function makeWorld(on: any, w: Omit<World, 'calls' | 'prefixes' | 'sent'>
     return { value: world.files.get(f)! }
   })
   on('fs.write', async (_$: any, e: any) => { world.files.set(abs(e.path), e.text); return { value: undefined } })
+  // 0.27.20: the host lists a folder and removes a file (fs.remove; fs.delete is not an event) (the plugin moves or removes the files an older version left in the work tree)
+  on('fs.remove', async (_$: any, e: any) => {
+    if (world.noRemove) throw new Error('this host cannot remove a file')   // `noRemove` / `noList` (optional, changeable by the test): a host without the event
+    world.files.delete(abs(e.path)); return { value: undefined }
+  })
+  on('fs.list', async (_$: any, e: any) => {
+    if (world.noList) throw new Error('this host cannot list a folder')
+    const dir = abs(e.path).replace(/\/+$/, '') + '/'
+    return { value: [...world.files.keys()].filter((f) => f.startsWith(dir) && !f.slice(dir.length).includes('/')).map((path) => ({ path })) }
+  })
   if (w.tools) on('tool.list', async () => ({ value: world.tools!.map((name) => ({ name, description: '', isMcp: true })) }))
   on('tool.call', async (_$: any, e: any) => {
     const m = /^(mcp__(?:plugin_kinitro(?:-ai(?:-test)?)?_[A-Za-z0-9_]+?|kinitro(?:_device|_test)?|kinitro_ai(?:_device(?:_test)?|_test|_Test)?|Kinitro(?:_Test)?|claude_ai_Kinitro(?:_Test)?|claude_ai_kinitro(?:_test)?)__)(.*)$/.exec(String(e.tool))
@@ -74,4 +85,14 @@ export async function probe($: any, action: string, extra: Record<string, unknow
 
 // 0.27.8: the plugin's session files carry the session id in their name (.kinitro-ai-state.json -> .kinitro-ai-state.<sid>.json,
 // kinitro-ai.log -> kinitro-ai.<sid>.log). `sf` maps the old shared path to the name of that session; the domain file stays shared.
-export const sf = (path: string, sid: string): string => path.replace(/(\.kinitro-ai-(?:briefing|state|inbox|outbox|prompts))\.json$/, `$1.${sid}.json`).replace(/(kinitro-ai)\.log$/, `$1.${sid}.log`)
+export const sf = (path: string, sid: string): string => kst(path.replace(/(\.kinitro-ai-(?:briefing|state|inbox|outbox|prompts))\.json$/, `$1.${sid}.json`).replace(/(kinitro-ai)\.log$/, `$1.${sid}.log`))
+
+// 0.27.20 (item 4.2.1-5445): the plugin's per-folder files live under the user's home: /u/.kinitro-ai/folders/<hash of the folder>/<same name>.
+// `kst` maps the old path in the work tree (/w/b/.kinitro-ai-domain) to that place; any other path is returned unchanged.
+export const stateOf = (folder: string, name: string, home = '/u'): string => `${home}/.kinitro-ai/folders/${folderHash(folder)}/${name}`
+export const kst = (path: string): string => {
+  if (path.startsWith('/u/.kinitro-ai/')) return path   // already in the state place
+  const i = path.lastIndexOf('/')
+  const name = path.slice(i + 1)
+  return /^(?:\.kinitro-ai-[^/]+|kinitro-ai(?:\.[^/]+)?\.log)$/.test(name) ? stateOf(path.slice(0, i), name) : path
+}

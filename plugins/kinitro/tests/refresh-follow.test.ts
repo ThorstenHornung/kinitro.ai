@@ -1,6 +1,6 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, kst } from './world'
 import { writtenNode } from '../hooks/register'
 
 // 0.26.0 (item 4.2.1-4672 P9, P11): refresh re-reads the start briefing and injects it once, marked as superseding; follow mode opens the
@@ -20,7 +20,7 @@ const mk = (on: any, o: { browser?: boolean } = {}) => {
   on('turn.complete', async () => ({ text: '' }))
   on('tool.call', { tool: BROWSER }, async (_$: any, e: any) => { opened.push(String(e.url)); return { result: 'ok' } })
   const tools = [`${OWN}current-seat`, `${OWN}open-page`, `${OWN}create-node`, `${OWN}wm-add`, ...(o.browser === false ? [] : [BROWSER])]
-  const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'RF1', tools,
+  const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'RF1', tools,
     verbs: {
       'open-page': () => ({ result: JSON.stringify({ url: NODE_URL }) }),
       'create-node': (a) => ({ result: JSON.stringify(a.codeOnly ? { status: 'ok', nodeCode: '4.2.1.9' } : { status: 'ok', nodeId: `0b0f8a52-3d52-4c5e-9d0f-3a7e2f6f50${String(a.name ?? 7).padStart(2, '0')}` }) }),

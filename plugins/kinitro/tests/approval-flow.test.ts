@@ -1,7 +1,7 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { approvalContextBlock, approvalFromAnswer, bandModel, refreshErrorNote } from '../hooks/register'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // 0.24.1 (item 4.2.1-3764): "approval needed" is a normal outcome. A server whose domain gamma needs the person's approval:
 // open-domain {domain: gamma} answers seat_approval_required with the link and its label as fields; open-domain {request}
@@ -58,7 +58,7 @@ const mk = (on: any, srv: Srv, folder = 'gamma') => {
   const ctx: string[] = []
   on('prompt.submit', async (_$: any, e: any) => { ctx.push((e.context ?? []).join(SEP)); return { text: e.text } })
   on('turn.complete', async () => ({ text: '' }))
-  const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', `${folder}\n`]]), cwd: '/w/b', root: '/w/b', sid: 'A1', verbs: server(srv) })
+  const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), `${folder}\n`]]), cwd: '/w/b', root: '/w/b', sid: 'A1', verbs: server(srv) })
   return Object.assign(w, { ctx })
 }
 const newSrv = (x: Partial<Srv> = {}): Srv => ({ minted: [], working: {}, approved: false, decision: 'pending', requests: 0, ...x })

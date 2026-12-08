@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 import { HEARTBEAT_MS, LOST_LINE, addDeliveredIds, heartbeatDueAt, isStaleWake, wakeNonceOf, wakeTag } from '../hooks/register'
 
 // 0.27.17 (PO 08.12.2026, message heartbeat): "the plugin re-triggers every 15 minutes for messages not picked up, for all external agents".
@@ -21,7 +21,7 @@ const mk = (on: any, srv: Srv, files: [string, string][] = []) => {
   const prompts: any[] = [], ctx: string[] = []
   on('turn.complete', async () => ({ text: '' }))
   on('prompt.submit', async (_$: any, e: any) => { prompts.push(e); if (e.origin?.kind === 'composer') ctx.push((e.context ?? []).join(SEP)); return { text: e.text } })
-  const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n'], ...files]), cwd: '/w/b', root: '/w/b', sid: 'HB1' })
+  const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], ...files]), cwd: '/w/b', root: '/w/b', sid: 'HB1' })
   const out = (v: unknown) => ({ result: JSON.stringify(v) })
   const refuse = (v: unknown) => ({ result: JSON.stringify(v), isError: true })
   w.verbs = {

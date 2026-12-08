@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 import { wakeText, isOwnSeatMessage, classifyInboxMessage, receiptMessageId, wakeHealthOf, armWakeTimer, BACKLOG_MS } from '../hooks/register'
 
 // Item 4.2.1-4945 (PO 26.11.2026): a message that arrives in the agent's kinitro.ai chat while the Claude Code session is idle starts
@@ -13,7 +13,7 @@ const mk = (on: any, inbox: Array<Record<string, unknown>>, always = false) => {
   on('turn.complete', async () => ({ text: '' }))
   const sub: { mode: 'ok' | 'pending' | 'reject'; calls: number; release?: () => void } = { mode: 'ok', calls: 0 }   // 0.27.16: how the host answers the wake submit
   on('prompt.submit', async (_$: any, e: any) => { if (e.origin?.kind === 'plugin') { sub.calls++; if (sub.mode === 'pending') await new Promise<void>((r) => { sub.release = r }); else if (sub.mode === 'reject') { sub.mode = 'ok'; throw new Error('host refused the prompt') } } prompts.push(e); return { text: e.text } })
-  const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
+  const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
   const gate = { open: true, served: false }   // open=false holds the messages back until the test opens it
   w.verbs = {
     'mirror-messaging': (args) => {
@@ -86,7 +86,7 @@ describe('inbox wake (item 4.2.1-4945)', () => {
     await clock.advance(61_000)
     for (let i = 0; i < 13; i++) await clock.advance(60_000)
     expect(sub.calls).toBe(1)   // not yet 15 minutes
-    const logOf = () => String(w.files.get('/w/b/kinitro-ai.S9.log'))
+    const logOf = () => String(w.files.get(kst('/w/b/kinitro-ai.S9.log')))
     for (let i = 0; i < 4 && !logOf().includes('wake submit hung'); i++) await clock.advance(60_000)   // past the ceiling: released at once, no new submit in that tick
     sub.mode = 'ok'
     expect(logOf()).toContain('wake submit hung 15 min')
@@ -574,7 +574,7 @@ describe('inbox wake health (item 4.2.1-5287)', () => {
     on('session.turns', async () => ({ value: 1 }))
     on('turn.complete', async () => ({ text: '' }))
     on('prompt.submit', async (_$: any, e: any) => { if (e.origin?.kind === 'composer') seen.push((e.context ?? []).join('\n\n')); return { text: e.text } })
-    const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'H5287' })
+    const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'H5287' })
     w.verbs = {
       'mirror-messaging': (args) => {
         if (args.action !== 'fetch') {

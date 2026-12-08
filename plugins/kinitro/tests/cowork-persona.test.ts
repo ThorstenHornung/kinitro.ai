@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, kst } from './world'
 
 // 0.26.0 (item 4.2.1-4672 P3b): in Cowork (the cloud host) prompt.context and prompt.compose do NOT fire, so persona and working rules
 // must arrive through prompt.submit: at the start moment and after a compaction, with the same dedupe key (contextKeyA) that prompt.context
@@ -16,7 +16,7 @@ const mk = (on: any, env: Record<string, string>, tools?: string[]) => {
   on('session.turns', async () => ({ value: ctx.turns }))
   on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n\n')); return { text: e.text } })
   on('session.compact', async (_$: any, e: any) => ({ messages: e.messages.slice(-1), tokensBefore: 10, tokensAfter: 1 }))
-  makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'CP1', tools, env })
+  makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'CP1', tools, env })
   return { seen, ctx }
 }
 
@@ -39,7 +39,7 @@ describe('persona and working rules in Cowork (P3b)', () => {
     expect(seen[3]).toContain('Working rules:')
     expect(seen[4]).not.toContain('instruction-persona of')
     // the status line is the marker (no band surface in Cowork)
-    expect(seen[1]).toMatch(/^\[kinitro 0.27.19] .*mirror on · context /)
+    expect(seen[1]).toMatch(/^\[kinitro 0.27.20] .*mirror on · context /)
   })
 
   test('no host gets them twice: where prompt.context fired and recorded the key, the first prompt does not repeat them; after a compaction the key is renewed once', async ($, on) => {

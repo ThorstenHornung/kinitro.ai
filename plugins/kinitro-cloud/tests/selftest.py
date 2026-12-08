@@ -220,6 +220,31 @@ with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as wor
     os.utime(state_file, (time.time() - 3600,) * 2)
     check("module record without turnAt, stale state file: briefs", run(home, prompt, {}), True)
 
+# 0.27.20 (item 4.2.1-5445): the kinitro plugin keeps its per-folder files under ~/.kinitro-ai/folders/<key of the home folder>/, not in the home folder
+import importlib.util
+_spec = importlib.util.spec_from_file_location("kinitro_cloud_hook", HOOK)
+_hook = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_hook)
+for folder, want in (("/w/b", "7894b29c48635bca"), ("/w/b/", "7894b29c48635bca"), ("C:\\Users\\a\\proj\\", "5c596dfc23210d83"), ("c:/Users/a/proj", "5c596dfc23210d83"), ("/", "af63a24c860189fe")):
+    got = _hook.folder_key(folder)
+    if got != want:
+        fails.append("folder_key(%r) is %s, the plugin's folderHash gives %s" % (folder, got, want))
+print("  ok  folder_key equals the plugin's folderHash on pinned paths" if not fails else "  folder_key differs")
+with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as work:
+    sid = "G8"
+    prompt = {"hook_event_name": "UserPromptSubmit", "session_id": sid}
+    p = module_record(home, sid, age_seconds=3600)
+    rec = json.load(open(p)); rec["home"] = work; json.dump(rec, open(p, "w"))
+    os.utime(p, (time.time() - 3600,) * 2)
+    state_dir = os.path.join(home, ".kinitro-ai", "folders", _hook.folder_key(work))
+    os.makedirs(state_dir)
+    state_file = os.path.join(state_dir, ".kinitro-ai-state.%s.json" % sid)
+    open(state_file, "w").write("{}")
+    check("fresh state file in ~/.kinitro-ai/folders/<key>/: stands down (unknown entrypoint)",
+          run(home, prompt, {"CLAUDE_CODE_ENTRYPOINT": "mystery-surface"}), False)
+    os.utime(state_file, (time.time() - 3600,) * 2)
+    check("stale state file in ~/.kinitro-ai/folders/<key>/: briefs", run(home, prompt, {}), True)
+
 if fails:
     print("\nFAILED:")
     for f in fails:

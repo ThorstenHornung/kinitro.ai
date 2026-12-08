@@ -1,7 +1,7 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
 import { composeSections, instructionSet, noAgentNodeText } from '../hooks/register'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // 0.23.5/0.23.6 (PO 16.10.2026): the bind loads only the agent node's instruction set from get-briefing `instructions`
 // (composed server-side: AIAgent first, then the agent node; persona: the node's replaces the AIAgent's), injected as given.
@@ -11,7 +11,7 @@ type Slot = { type: string; source: string; text: string }
 const gb = (instructions: Slot[] | undefined) => () => ({ result: JSON.stringify({ status: 'ok', situation: 'ColdStart', text: 'composed', instructions }) })
 const none = (type: string): Slot => ({ type, source: 'none', text: '' })
 const mk = (on: any, verbs: Record<string, (a: Record<string, unknown>) => unknown>) =>
-  makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9', verbs })
+  makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9', verbs })
 const cacheOf = (w: any) => [...w.files.entries()].find(([k, v]: [string, string]) => k.endsWith('.json') && v.includes('"source":"kinitro.ai"'))?.[1] ?? ''
 const parse = (b: string) => Object.fromEntries(b.split(/^## /m).filter(Boolean).map((p) => { const [h, ...r] = p.split('\n'); return [h.trim(), r.join('\n').trim()] }))
 

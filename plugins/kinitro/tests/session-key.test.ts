@@ -1,7 +1,7 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { isKeyRefusal, scrubKey, secondConnections, secondConnectionText, sessionKeyOf } from '../hooks/register'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // 0.24.0 (item 4.2.1-3590, PO 19.10.2026): the session key is mandatory. A server that mints keys and refuses every verb
 // without one; the plugin obtains the key with open-domain, keeps it per Claude session ($.state), adds it to every call of
@@ -48,7 +48,7 @@ function keyedServer(srv: Srv): Record<string, (a: Record<string, unknown>) => u
 }
 
 const SEP = String.fromCharCode(10, 10)
-const mk = (on: any, srv: Srv, files: [string, string][] = [['/w/b/.kinitro-ai-domain', 'beta\n']], tools?: string[]) => {
+const mk = (on: any, srv: Srv, files: [string, string][] = [[kst('/w/b/.kinitro-ai-domain'), 'beta\n']], tools?: string[]) => {
   const ctx: string[] = []
   on('prompt.submit', async (_$: any, e: any) => { ctx.push((e.context ?? []).join(SEP)); return { text: e.text } })
   on('turn.complete', async () => ({ text: '' }))
@@ -117,7 +117,7 @@ describe('session key', () => {
     expect(srv.minted).toHaveLength(1)
     expect(noKeyInFiles(w)).toEqual([])
     expect(await probe($, 'status')).not.toContain('kss_')
-    expect(r).toContain('[kinitro 0.27.19]')   // 0.26.0 (P5): no environment in the Prod marker
+    expect(r).toContain('[kinitro 0.27.20]')   // 0.26.0 (P5): no environment in the Prod marker
     expect(r).not.toContain('kss_')
     expect(r).not.toContain("pass domainRef:'beta'")
   })
@@ -190,7 +190,7 @@ describe('session key', () => {
   test('P6: a second kinitro.ai connection is told once and never gets the key', async ($, on) => {
     const srv = newSrv()
     const tools = [`${B}current-seat`, `${B}open-domain`, `${U}current-seat`, `${U}list-nodes`]
-    const w = mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n']], tools)
+    const w = mk(on, srv, [[kst('/w/b/.kinitro-ai-domain'), 'beta\n']], tools)
     await probe($, 'reload')
     await $.prompt.submit({ text: 'one', origin: { kind: 'composer' } } as any)
     await $.prompt.submit({ text: 'two', origin: { kind: 'composer' } } as any)
@@ -206,7 +206,7 @@ describe('session key', () => {
   test('P8: an unsent turn of another Claude session is not sent with this session\'s key', async ($, on) => {
     const srv = newSrv()
     const other = JSON.stringify([{ sessionId: 'OTHER', turnId: 'x1', prompt: 'p', answer: 'a', eventTs: '2026-10-19T00:00:00Z', domainRef: 'beta' }])
-    const w = mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n'], [sf('/w/b/.kinitro-ai-outbox.json', 'K1'), other]])
+    const w = mk(on, srv, [[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [sf('/w/b/.kinitro-ai-outbox.json', 'K1'), other]])
     await probe($, 'reload')
     await $.prompt.submit({ text: 'mine', origin: { kind: 'composer' } } as any)
     await $.turn.complete({ reason: 'answer', durationMs: 1, isAborted: false, turnId: 'm1', answer: 'done' } as any)
@@ -217,7 +217,7 @@ describe('session key', () => {
 
   test('part 6 (M3): the seat setting of the person (user home) names the agent node passed to open-domain', async ($, on) => {
     const srv = newSrv()
-    mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n'], ['/u/.kinitro-ai/agent', AGENT_ID + '\n']])
+    mk(on, srv, [[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], ['/u/.kinitro-ai/agent', AGENT_ID + '\n']])
     await probe($, 'reload')
     expect(srv.agents[0]).toBe(AGENT_ID)
   })
@@ -227,7 +227,7 @@ describe('session key', () => {
 describe('session key, fix round', () => {
   test('M3: a seat file in the project folder is refused (a cloned repository cannot pick the agent)', async ($, on) => {
     const srv = newSrv()
-    mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n'], ['/w/b/.kinitro-ai-agent', AGENT_ID + '\n']])
+    mk(on, srv, [[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], ['/w/b/.kinitro-ai-agent', AGENT_ID + '\n']])
     await probe($, 'reload')
     expect(srv.minted).toHaveLength(1)
     expect(srv.agents[0]).toBeUndefined()
@@ -303,7 +303,7 @@ describe('session key, fix round', () => {
       const r: any = (verbs[e.tool] ?? (() => ok({ status: 'ok' })))(e.args ?? {})
       return { value: { content: [{ type: 'text', text: String(r.result) }], isError: !!r.isError } }
     })
-    const w = mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n']], [])   // no tool listed: the tool path fails, the direct MCP route answers
+    const w = mk(on, srv, [[kst('/w/b/.kinitro-ai-domain'), 'beta\n']], [])   // no tool listed: the tool path fails, the direct MCP route answers
     expect(await probe($, 'reload')).toContain('domain: beta')
     expect(srv.minted).toHaveLength(1)
     const after = viaMcp.slice(viaMcp.findIndex((c) => c.tool === 'open-domain') + 1)
@@ -330,7 +330,7 @@ describe('session key, confirmation round', () => {
     const srv = newSrv()
     const direct: string[] = []
     on('mcp.call', async (_$: any, e: any) => { direct.push(e.tool); return { value: { content: [{ type: 'text', text: '{"status":"ok"}' }], isError: false } } })
-    const w = mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n']], [`${B}current-seat`, `${B}list-ui-comments`])
+    const w = mk(on, srv, [[kst('/w/b/.kinitro-ai-domain'), 'beta\n']], [`${B}current-seat`, `${B}list-ui-comments`])
     await probe($, 'reload')
     let runs = 0
     w.verbs = { ...w.verbs!, 'list-ui-comments': () => { runs++; throw new Error('transport broke') } }
@@ -344,7 +344,7 @@ describe('session key, confirmation round', () => {
     const srv = newSrv()
     // the test kit hands a hook's thrown error on as its own text, so the host error comes as the direct route's error answer
     on('mcp.call', async () => ({ value: { content: [{ type: 'text', text: 'host broke while sending domainRef=kss_HOSTLEAKVALUE' }], isError: true } }))
-    const w = mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n']], [])   // nothing listed: the direct route answers with the host error
+    const w = mk(on, srv, [[kst('/w/b/.kinitro-ai-domain'), 'beta\n']], [])   // nothing listed: the direct route answers with the host error
     const st = await probe($, 'reload')
     expect(st).toContain('host broke')
     expect(st).not.toContain('kss_')

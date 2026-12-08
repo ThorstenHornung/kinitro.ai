@@ -1,6 +1,6 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, kst } from './world'
 import { bindProblemOf, isSeatGone } from '../hooks/register'
 
 // 0.27.12 (item 4.2.1-5090): a lost session key is recovered as the SAME seat; a refused seat is a plain problem with its fix and never the
@@ -63,7 +63,7 @@ function server(srv: Srv): Record<string, (a: Record<string, unknown>) => unknow
 }
 const newSrv = (x: Partial<Srv> = {}): Srv => ({ minted: [], n: 0, working: {}, opened: [], retired: new Set([RETIRED]), seatGone: new Set(), failOpen: 0, refuseOpen: 0, ...x })
 const SEP = String.fromCharCode(10, 10)
-const mk = (on: any, srv: Srv, files: [string, string][] = [['/w/b/.kinitro-ai-domain', 'beta\n']]) => {
+const mk = (on: any, srv: Srv, files: [string, string][] = [[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]) => {
   const ctx: string[] = []
   on('prompt.submit', async (_$: any, e: any) => { ctx.push((e.context ?? []).join(SEP)); return { text: e.text } })
   on('turn.complete', async () => ({ text: '' }))
@@ -166,7 +166,7 @@ describe('key recovery keeps the seat (item 4.2.1-5090)', () => {
 
   test('K6: a retired seat setting at the first bind: one refused call, plain text once, no loop, and the fix works', async ($, on) => {
     const srv = newSrv()
-    const w = mk(on, srv, [['/w/b/.kinitro-ai-domain', 'beta\n'], ['/u/.kinitro-ai/agent', RETIRED]])
+    const w = mk(on, srv, [[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], ['/u/.kinitro-ai/agent', RETIRED]])
     await probe($, 'reload')
     await submit($, 'one'); await submit($, 'two'); await submit($, 'three')
     expect(srv.opened).toEqual([RETIRED])

@@ -2,7 +2,7 @@ import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
 import { activeIn, AUTH_HINT, devicePrefixFor, resolveKinitroTools, secondConnections } from '../hooks/register'
 import { VARIANT } from '../hooks/variant'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // Build variant (PO 21.10.2026): one source, two plugins. The source carries the Production values; the Test build
 // (kinitro-ai-test) is written by the packager. These tests pin the Production names and the activation rule.
@@ -31,10 +31,10 @@ describe('build variant', () => {
   test('Production names of the local files are unchanged; the prompt line carries no environment for Prod (P5)', async ($, on) => {
     const seen: string[] = []
     on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n')); return { text: e.text } })
-    const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'SV' })
+    const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'SV' })
     expect(await probe($, 'reload')).toContain('domain: beta')
     await $.prompt.submit({ text: 'a', origin: { kind: 'composer' } } as any)
-    expect(seen[0]).toMatch(/^\[kinitro 0.27.19] .*context /)   // 0.26.0 (P5): Prod shows no environment; Test shows [kinitro TEST 0.26.3]
+    expect(seen[0]).toMatch(/^\[kinitro 0.27.20] .*context /)   // 0.26.0 (P5): Prod shows no environment; Test shows [kinitro TEST 0.26.3]
     expect(w.files.has('/u/.kinitro-ai/sessions/SV.json')).toBe(true)
     expect(w.files.has(sf('/w/b/kinitro-ai.log', w.sid))).toBe(true)
   })

@@ -1,6 +1,6 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld, probe } from './world'
+import { makeWorld, probe, kst } from './world'
 import { COWORK_CONNECT, bandModel, duplicateNotice, findCopies, surfaceKind, updateNotice } from '../hooks/register'
 
 // 0.26.0 (item 4.2.1-4672 P7, P8, P12): the status of a session in the band (where a surface draws it) or in one marker line (Cowork), the
@@ -17,7 +17,7 @@ const mk = (on: any, o: { surfaces?: string[]; env?: Record<string, string>; too
   on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n\n')); return { text: e.text } })
   if (o.tools) on('tool.list', async () => ({ value: o.tools!.map((t) => ({ name: t.name, description: t.description ?? '', isMcp: true })) }))
   if (o.fetch) on('http.fetch', async () => ({ value: { status: 200, ok: true, headers: {}, text: o.fetch! } }))
-  const w = makeWorld(on, { files: new Map([...(o.noHome ? [] : [['/w/b/.kinitro-ai-domain', 'beta\n'] as [string, string]]), ...(o.files ?? [])]), cwd: o.cwd ?? '/w/b', root: '/w/b', sid: 'ST1', env: o.env, verbs: o.verbs })
+  const w = makeWorld(on, { files: new Map([...(o.noHome ? [] : [[kst('/w/b/.kinitro-ai-domain'), 'beta\n'] as [string, string]]), ...(o.files ?? [])]), cwd: o.cwd ?? '/w/b', root: '/w/b', sid: 'ST1', env: o.env, verbs: o.verbs })
   return { w, seen }
 }
 
@@ -36,7 +36,7 @@ describe('surface and status line (P7)', () => {
     await probe($, 'reload')
     await submit($); await submit($)
     const line = (t: string) => t.split('\n')[0]!
-    expect(line(seen[0]!)).toBe('[kinitro 0.27.19] name-dom-beta · name-agent-beta · mirror on · context ? %')
+    expect(line(seen[0]!)).toBe('[kinitro 0.27.20] name-dom-beta · name-agent-beta · mirror on · context ? %')
     expect(line(seen[1]!)).toBe(line(seen[0]!))
     expect(line(seen[0]!).length).toBeLessThan(120)   // about 30 tokens
     await probe($, 'mirror', { value: 'off' })
@@ -48,7 +48,7 @@ describe('surface and status line (P7)', () => {
     const { seen } = mk(on, { surfaces: ['terminal'] })
     await probe($, 'reload')
     await submit($)
-    expect(seen[0]).toMatch(/^\[kinitro 0.27.19\] context \? % · briefing name-agent-beta/)
+    expect(seen[0]).toMatch(/^\[kinitro 0.27.20\] context \? % · briefing name-agent-beta/)
     const approved = [{ slug: 'beta', name: 'BETA' }]
     const m = bandModel({ approved, current: 'beta', chooser: false, url: null, note: null, pend: null, seat: 'Coach', mirror: true, version: '0.27.0' })
     expect(m.title).toBe('kinitro.ai · BETA · seat Coach · mirror on · 0.27.0')
@@ -62,7 +62,7 @@ describe('diagnosis (P8)', () => {
     mk(on, { surfaces: ['terminal'] })
     await probe($, 'reload')
     const st = json(await probe($, 'status'))
-    expect(st).toMatchObject({ version: '0.27.19', surface: 'Claude Code (terminal)', environment: 'Prod', domain: 'name-dom-beta', seat: 'name-agent-beta', mirror: { on: true, lastError: null }, duplicates: [], updateAvailable: null })
+    expect(st).toMatchObject({ version: '0.27.20', surface: 'Claude Code (terminal)', environment: 'Prod', domain: 'name-dom-beta', seat: 'name-agent-beta', mirror: { on: true, lastError: null }, duplicates: [], updateAvailable: null })
     expect(typeof st.keyHeld).toBe('boolean')
     expect(JSON.stringify(st)).not.toContain('kss_')
     expect(Array.isArray(st.problems)).toBe(true)
@@ -97,7 +97,7 @@ describe('diagnosis (P8)', () => {
     const { seen } = mk(on, { env: COWORK_ENV, fetch: JSON.stringify({ plugins: [{ name: 'kinitro-ai', version: '0.28.0' }] }) })
     await probe($, 'reload')
     await submit($)
-    expect(seen[0]).toContain('kinitro 0.28.0 is available (you run 0.27.19).')
+    expect(seen[0]).toContain('kinitro 0.28.0 is available (you run 0.27.20).')
     expect(seen[0]).toContain('ask me to fetch the new package')
     expect(seen[0]).not.toContain('run /kinitro update')
   })
@@ -120,7 +120,7 @@ describe('other plugin copies (P8)', () => {
     on('tool.register', async (_$: any, e: any) => { registered[String(e.name)] = String(e.description); return { value: undefined } })
     mk(on)
     await probe($, 'status')
-    expect(registered.probe).toContain('version 0.27.19')
+    expect(registered.probe).toContain('version 0.27.20')
   })
 
   test('an older copy is named once in the injected context with the steps of the surface; status lists it', async ($, on) => {
@@ -140,7 +140,7 @@ describe('other plugin copies (P8)', () => {
     const { seen } = mk(on, { tools: [{ name: 'mcp__kinitro-ai-em__probe', description: 'kinitro-ai-em harness control, version 0.25.0.' }], verbs: { 'mirror-messaging': (a) => { sent.push(String(a.action)); return { result: JSON.stringify({ status: 'ok', rowIds: [] }) } } } })
     on('turn.complete', async () => ({ text: '' }))
     await submit($)
-    expect(seen[0]).toContain('[kinitro 0.27.19]')
+    expect(seen[0]).toContain('[kinitro 0.27.20]')
     await $.turn.complete({ turnId: 't1', reason: 'end_turn', answer: 'done' } as any)
     expect(sent).toContain('append')
   })
@@ -168,14 +168,14 @@ describe('picker data and folder hint (P12)', () => {
   })
 
   test('the folder wins over the session home; no record gives null', async ($, on) => {
-    mk(on, { files: [['/w/b/.kinitro-ai-domain', 'gamma\n']] })
+    mk(on, { files: [[kst('/w/b/.kinitro-ai-domain'), 'gamma\n']] })
     expect(json(await probe($, 'choices')).lastInFolder).toBe('gamma')
   })
 
   test('a first prompt without a binding and a lastInFolder adds one line (no auto-bind); said once', async ($, on) => {
     // the session's home (the project root) has no domain; the folder it runs in does: the plugin names it and binds nothing
     on('clock.sleep', async (_$: any, e: any) => (e.ms >= 3000 ? new Promise<{ value: undefined }>(() => {}) : new Promise<{ value: undefined }>((res) => setTimeout(() => res({ value: undefined }), 1))))   // budgets never fire, retry pauses are short
-    const { seen, w } = mk(on, { noHome: true, cwd: '/w/c', files: [['/w/c/.kinitro-ai-domain', 'gamma\n']] })
+    const { seen, w } = mk(on, { noHome: true, cwd: '/w/c', files: [[kst('/w/c/.kinitro-ai-domain'), 'gamma\n']] })
     await submit($); await submit($)
     expect(seen[0]).toContain('kinitro.ai: this folder last worked in GAMMA. If the user wants it, bind it with mcp__kinitro__probe action set-domain.')
     expect(seen[1] ?? '').not.toContain('this folder last worked in')

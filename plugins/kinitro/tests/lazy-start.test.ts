@@ -1,6 +1,6 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
-import { makeWorld } from './world'
+import { makeWorld, kst } from './world'
 
 // 0.26.0 (item 4.2.1-4672 P3): the plugin must work when session.start never ran (a host that does not send it, a module that
 // started late). The first prompt.submit or tool.call of such a session runs the start path: probe registration, state read,
@@ -11,7 +11,7 @@ describe('lazy start (P3)', () => {
     on('tool.register', async (_$: any, e: any) => { registered.push(String(e.name)); return { value: undefined } })
     on('session.turns', async () => ({ value: 0 }))
     on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n')); return { text: e.text } })
-    const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'LZ1' })
+    const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'LZ1' })
     return { w, seen, registered }
   }
 
@@ -20,7 +20,7 @@ describe('lazy start (P3)', () => {
     expect(registered).toEqual([])
     await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as any)
     expect(registered).toEqual(['probe'])
-    expect(seen[0]).toContain('[kinitro 0.27.19]')
+    expect(seen[0]).toContain('[kinitro 0.27.20]')
     expect(seen[0]).toContain('instruction-coldstart of')   // the start section of the first turn
     expect(seen[0]).toContain('instruction-persona of')
   })

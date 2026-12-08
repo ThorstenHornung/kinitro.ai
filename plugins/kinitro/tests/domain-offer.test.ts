@@ -1,7 +1,7 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
 import { readableLink } from '../hooks/register'
-import { makeWorld, probe, sf } from './world'
+import { makeWorld, probe, sf, kst } from './world'
 
 // 0.23.3 (PO 16.10.2026): a new session and a domain switch OFFER the domain view in the built-in browser with a readable
 // link (no ?link= payload); nothing opens until the user says yes.
@@ -9,7 +9,7 @@ import { makeWorld, probe, sf } from './world'
 const SHELL_URL = 'https://methos.example/?domain=beta&link=SHELLPAYLOAD'
 const shell = () => ({ result: JSON.stringify({ url: SHELL_URL }) })
 
-const mk = (on: any, turns: number, files: [string, string][] = [['/w/b/.kinitro-ai-domain', 'beta\n']]) => {
+const mk = (on: any, turns: number, files: [string, string][] = [[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]) => {
   const seen: string[] = []
   on('session.turns', async () => ({ value: turns }))
   on('prompt.submit', async (_$: any, e: any) => { seen.push((e.context ?? []).join('\n')); return { text: e.text } })
