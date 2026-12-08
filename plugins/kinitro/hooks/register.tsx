@@ -2438,7 +2438,10 @@ async function wakeOnInbox($: any) {
   if (!shown.length) return
   wakeQueued = true
   try {
-    await $.prompt.submit({ text: wakeText(shown, total) })
+    // 0.27.16: the submit has the same 30 s deadline as the fetch, so a call that never answers cannot pin wakeQueued; a timeout un-tells the messages like a failure (a late success may then repeat one wake)
+    const call = Promise.resolve($.prompt.submit({ text: wakeText(shown, total) }))
+    call.catch(() => undefined)
+    if ((await withBudget($, call, FETCH_DEADLINE_MS)) === OVER) throw new Error('prompt.submit timeout after 30 s')
     if (shown.some((m) => m.sib)) sibWakeAt.push(now)
     wakesSent++
     await log($, `inbox wake: ${total} new message(s) started a turn`)

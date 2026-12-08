@@ -11,7 +11,8 @@ const MSG = { at: new Date().toISOString(), from: 'Manager', text: 'please look 
 const mk = (on: any, inbox: Array<Record<string, unknown>>, always = false) => {
   const prompts: any[] = []
   on('turn.complete', async () => ({ text: '' }))
-  on('prompt.submit', async (_$: any, e: any) => { prompts.push(e); return { text: e.text } })
+  const hang = { on: false, hung: false }   // 0.27.16: the first wake submit never answers
+  on('prompt.submit', async (_$: any, e: any) => { if (hang.on && !hang.hung && e.origin?.kind === 'plugin') { hang.hung = true; return new Promise(() => {}) } prompts.push(e); return { text: e.text } })
   const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
   const gate = { open: true, served: false }   // open=false holds the messages back until the test opens it
   w.verbs = {
@@ -22,7 +23,7 @@ const mk = (on: any, inbox: Array<Record<string, unknown>>, always = false) => {
       return { result: JSON.stringify({ status: 'ok', messages, nextCursor: 'c1' }) }
     },
   }
-  return { w, prompts, gate }
+  return { w, prompts, gate, hang }
 }
 const start = async ($: any) => {
   await $.session.start({ isInteractive: true, surface: 'terminal', cwd: '/w/b' }).catch(() => undefined)
@@ -44,6 +45,20 @@ describe('inbox wake (item 4.2.1-4945)', () => {
     await $.turn.complete({ ...done, turnId: 'w1', answer: 'looked' } as any)
     await clock.advance(61_000)
     expect(wakes(prompts)).toHaveLength(1)   // given once: no second wake for the same messages
+  })
+
+  test('W34 (0.27.16): a wake submit that never answers is cut after 30 s: wakeQueued is cleared, the messages are told again and the next tick wakes once', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { prompts, hang } = mk(on, [MSG])
+    hang.on = true
+    await start($)
+    await clock.advance(61_000)
+    expect(wakes(prompts)).toHaveLength(0)   // the submit is hanging
+    await clock.advance(31_000)
+    await clock.advance(61_000)
+    const w = wakes(prompts)
+    expect(w).toHaveLength(1)   // without the deadline wakeQueued stays set and nothing wakes again
+    expect(w[0].text).toContain('please look at item 4855')
   })
 
   test('W2: a message that arrives during a running turn is queued at once as its own prompt (0.27.2), given once', async ($, on) => {
