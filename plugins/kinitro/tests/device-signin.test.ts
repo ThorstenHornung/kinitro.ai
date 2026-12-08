@@ -88,7 +88,9 @@ describe('pure parts', () => {
     expect(chooseSignInPath('auto', { SSH_CONNECTION: '1.2.3.4 1 5.6.7.8 22' })).toEqual({ path: 'device', reason: 'SSH_CONNECTION' })
     expect(chooseSignInPath('auto', { SSH_CLIENT: '1.2.3.4 1 22' })).toEqual({ path: 'device', reason: 'SSH_CLIENT' })
     expect(chooseSignInPath('auto', { SSH_TTY: '/dev/pts/1' })).toEqual({ path: 'device', reason: 'SSH_TTY' })
-    expect(chooseSignInPath('auto', { CLAUDE_CODE_REMOTE: 'TRUE' })).toEqual({ path: 'device', reason: 'CLAUDE_CODE_REMOTE' })
+    // 0.27.19 (item 4.2.1-5414, step 1): a cloud session takes the account connector, never the retired email-code path; it wins over an SSH marker
+    expect(chooseSignInPath('auto', { CLAUDE_CODE_REMOTE: 'TRUE' })).toEqual({ path: 'connector', reason: 'CLAUDE_CODE_REMOTE: the account connector' })
+    expect(chooseSignInPath('auto', { CLAUDE_CODE_REMOTE: 'true', SSH_CONNECTION: 'x' }).path).toBe('connector')
     const OAUTH_DEFAULT = { path: 'oauth', reason: 'default: browser sign-in (OAuth) through the bundled server' }   // 0.26.1: the bundled server is the OAuth server again
     expect(chooseSignInPath('auto', { CLAUDE_CODE_REMOTE: 'false' })).toEqual(OAUTH_DEFAULT)
     expect(chooseSignInPath('auto', { SSH_TTY: '' })).toEqual(OAUTH_DEFAULT)
@@ -190,7 +192,7 @@ describe('device sign-in (criteria 1-9)', () => {
     const s = signIns(srv)
     expect(s).toHaveLength(1)
     expect(s[0]!.server).toBe('kinitro_device')
-    expect(s[0]!.args).toEqual({ email: EMAIL, deviceLabel: 'WS-1', clientName: 'Claude Code, kinitro 0.27.18' })
+    expect(s[0]!.args).toEqual({ email: EMAIL, deviceLabel: 'WS-1', clientName: 'Claude Code, kinitro 0.27.19' })
     expect(w.sent.filter((x) => x.verb === 'open-domain')).toHaveLength(0)
     // the model's call carries the held key (the plugin adds it), and the answer is the plugin's pending result
     const r: any = await ($ as any).tool.call({ tool: `${DEV}current-seat` })

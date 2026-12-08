@@ -71,7 +71,7 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.18'
+const VERSION = '0.27.19'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -292,6 +292,7 @@ function resetSessionKeyState() {
   headlessKnown = undefined; wakeKnown = undefined; envMirror = undefined   // 0.26.0: the host holds them per session
   seatName = undefined; keySeatId = undefined; seatProblem = undefined; seatChoices = []; lastWritten = undefined; dupState = undefined; dupToldSid = undefined; folderToldSid = undefined; refreshedPending = false
   ignoredCacheSeat = ''; seatAskedSid = undefined; legacyCacheSid = ''; legacyOutboxSid = ''
+  seatMirrorOff = false; seatMirrorFrom = ''
   bindProblem = undefined; refusedSeats = new Set(); recovery = undefined; bindToldKey = ''; seatFileToldSlugs.clear(); openRefusedSid = undefined; reopenToldSid = undefined; reauthToldSid = undefined
 }
 async function syncSession($: any): Promise<string> {
@@ -302,8 +303,28 @@ async function syncSession($: any): Promise<string> {
   stateSid = sid
   return sid
 }
+// 0.27.19 (item 4.2.1-5414, option B): BOUND BY SEAT KEY. A dispatcher that starts a session without a person (a triggered cloud session)
+// hands it the key of a Transactional session of its seat in the environment variable KINITRO_SEAT_SESSION_KEY. With a well-formed key
+// the plugin opens nothing and signs in nowhere: the key is this session's key for good (never replaced, never dropped, never re-bound),
+// get-briefing names the domain and the seat, and the key is never written to a file, a log line, the mirror or any answer (scrubKey).
+export const SEAT_KEY_VAR = 'KINITRO_SEAT_SESSION_KEY'
+const SEAT_KEY_FORM = /^kss_[A-Za-z0-9_-]{43}$/
+export const SEAT_KEY_MODE = 'bound-by-seat-key'
+const SEAT_KEY_NO_OPEN = `This session is bound by its seat key (${SEAT_KEY_VAR}): its domain and seat are fixed, open-domain is not used. Work in the bound seat.`
+let seatKeyRead: { sid: string; key?: string; malformed?: boolean } | undefined
+/** The seat key of this Claude session, or undefined. Read once per session id; a malformed value is ignored and logged without its value. */
+async function seatKeyOf($: any): Promise<string | undefined> {
+  const sid = await syncSession($)
+  if (seatKeyRead?.sid === sid) return seatKeyRead.key
+  let raw = ''
+  try { raw = String((await $.env.get('KINITRO_SEAT_SESSION_KEY')) ?? '').trim() } catch { /* unset */ }   // the host wants the literal name (SEAT_KEY_VAR)
+  seatKeyRead = { sid, key: SEAT_KEY_FORM.test(raw) ? raw : undefined, malformed: !!raw && !SEAT_KEY_FORM.test(raw) }
+  return seatKeyRead.key
+}
 async function heldKey($: any): Promise<string | undefined> {
   const sid = await syncSession($)
+  const sk = await seatKeyOf($)
+  if (sk) { keyMirror = { sid, key: sk }; keyEverHeld = true; return sk }
   if (keyMirror?.sid === sid) return keyMirror.key ?? undefined
   let v: any = null
   try { v = await read($, sessionKeyA) } catch { return undefined }
@@ -314,6 +335,7 @@ async function heldKey($: any): Promise<string | undefined> {
 }
 async function keepKey($: any, key: string | null) {
   const sid = await syncSession($)
+  if (await seatKeyOf($)) return   // 0.27.19 (item 4.2.1-5414): the seat key is never replaced or dropped
   keyMirror = { sid, key }
   if (key) keyEverHeld = true
   try { await update($, sessionKeyA, () => (key ? { sid, key } : null)) } catch { /* ignore */ }
@@ -726,7 +748,8 @@ async function applySeat($: any, slug: string): Promise<boolean> {
 // P7: a refused key (or none) is replaced once by a new session in the session's domain; at most once per REBIND_MS
 async function rebindOnce($: any): Promise<boolean> {
   // R8 (0.25.0): the device address refuses open-domain without a key: the key is dropped and the sign-in ends instead
-  if ((await pathNow($)) === 'device' && !(await opensWithoutKey($))) {   // 0.27.15: an account connector re-opens like the OAuth path
+  if (await seatKeyOf($)) return false   // 0.27.19 (item 4.2.1-5414): a seat key is never re-bound: no open-domain
+  if (keylessPath(await pathNow($)) && !(await opensWithoutKey($))) {   // 0.27.15: an account connector re-opens like the OAuth path
     if ((await heldKey($)) || (await heldSignIn($))) await endSignIn($, 'the session key was refused')
     return false
   }
@@ -770,7 +793,12 @@ async function rebindOnce($: any): Promise<boolean> {
 // else asked through the agent once), the pending key held like any session key (never shown), the approval page link in
 // the band and the turn. The re-check runs at each user turn, on "I approved it" and on the probe action sign-in-check; no
 // timer, no new sign-in by itself after an end (concept 8.1 not ruled). The server's prose never reaches the model or the band.
-export type SignInPath = 'oauth' | 'device'
+// 0.27.19 (item 4.2.1-5414, step 1): 'connector' is the path of a cloud session (CLAUDE_CODE_REMOTE=true): the account connector (OAuth on /mcp)
+// is the session's tool source and opens the seat without a key; the email-code sign-in (retired: /mcp/device answers 410) is never offered there.
+// It shares the keyless reopen and re-authorisation logic of 0.27.15 with the device path (keylessPath); only the device path knows the email step.
+export type SignInPath = 'oauth' | 'device' | 'connector'
+/** 0.27.19: the paths on which an adopted account connector opens the seat without a key (the 0.27.15 reopen logic). */
+export const keylessPath = (p: SignInPath | undefined): boolean => p === 'device' || p === 'connector'
 export type SignInPathState = { sid: string; path: SignInPath; reason: string }
 export type SignIn = { sid: string; url: string; mask: string; expiresAt: string; requestedAt: number }
 const PATH_MARKERS = ['SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY'] as const
@@ -821,13 +849,14 @@ const CONNECTOR_REAUTH_FIX = `${CONNECTOR_REAUTH_BASE}, then run /${VARIANT.comm
 const CODE_TYPED = 'The user typed what looks like the sign-in code here. Tell them to type it only on the kinitro.ai page; do not repeat it.'
 const MODEL_SIGN_IN = `The ${VARIANT.name} plugin signs in itself: call ${PROBE_TOOL} with {"action": "sign-in"}.`
 
-/** R1: the sign-in path. The setting oauth or device wins; auto (or none): device when an SSH variable is set or
- *  CLAUDE_CODE_REMOTE is true, else OAuth (0.26.1: the bundled server is the OAuth server again). The reason names the setting or the variable, never a value. */
+/** R1: the sign-in path. The setting oauth or device wins; auto (or none): connector when CLAUDE_CODE_REMOTE is true (0.27.19, item 4.2.1-5414:
+ *  was device, the retired email-code path), device when an SSH variable is set, else OAuth (0.26.1: the bundled server is the OAuth server again).
+ *  The reason names the setting or the variable, never a value. */
 export function chooseSignInPath(setting: string | undefined, env: Record<string, string | undefined>): { path: SignInPath; reason: string } {
   const want = String(setting ?? '').trim().toLowerCase()
   if (want === 'oauth' || want === 'device') return { path: want, reason: `setting signInPath=${want}` }
+  if (String(env.CLAUDE_CODE_REMOTE ?? '').trim().toLowerCase() === 'true') return { path: 'connector', reason: 'CLAUDE_CODE_REMOTE: the account connector' }
   for (const name of PATH_MARKERS) if (String(env[name] ?? '').trim()) return { path: 'device', reason: name }
-  if (String(env.CLAUDE_CODE_REMOTE ?? '').trim().toLowerCase() === 'true') return { path: 'device', reason: 'CLAUDE_CODE_REMOTE' }
   return { path: 'oauth', reason: 'default: browser sign-in (OAuth) through the bundled server' }   // 0.26.1: auto means OAuth again; SSH and remote sessions take the device path
 }
 
@@ -880,10 +909,10 @@ function settingOf(field: 'signInPath' | 'email'): string {
 }
 // 0.26.0 (P5): the own server of a session: Test always uses its device server; Prod follows the sign-in path (device, or the legacy OAuth server)
 // 0.26.1: only the OAuth path of Prod has a plugin-scoped own server; the device path and Test use a server the user added (a connector, adopted): ownPrefix is '' there.
-function ownPrefix(path: SignInPath, env: Env = 'PROD'): string { return env === 'TEST' || path === 'device' ? '' : BUNDLED_PREFIX }
+function ownPrefix(path: SignInPath, env: Env = 'PROD'): string { return env === 'TEST' || keylessPath(path) ? '' : BUNDLED_PREFIX }
 // the prefix the session expects when nothing is listed yet (texts, first direct call)
-function expectedPrefix(path: SignInPath, env: Env = 'PROD'): string { return env === 'TEST' ? TEST_PREFIX : path === 'device' ? DEVICE_PREFIX : BUNDLED_PREFIX }
-function hintFor(path: SignInPath | undefined): string { return path === 'device' ? DEVICE_HINT : AUTH_HINT }
+function expectedPrefix(path: SignInPath, env: Env = 'PROD'): string { return env === 'TEST' ? TEST_PREFIX : path === 'device' ? DEVICE_PREFIX : path === 'connector' ? CONNECTOR_ORDER.PROD[0] : BUNDLED_PREFIX }
+function hintFor(path: SignInPath | undefined): string { return path === 'device' ? DEVICE_HINT : path === 'connector' ? CONNECTOR_REAUTH_BASE : AUTH_HINT }
 
 // the environment variables the path rule and the device label read ($.env.get takes a literal name)
 async function envValue(read: () => Promise<unknown>): Promise<string | undefined> {
@@ -965,7 +994,8 @@ async function keepSignIn($: any, si: SignIn | null) {
 
 // the device path holds no usable key yet: nothing but the sign-in and its check runs (no briefing, no seat, no mirror)
 async function signInWaiting($: any): Promise<boolean> {
-  if ((await pathNow($)) !== 'device') return false
+  if (await seatKeyOf($)) return false   // 0.27.19 (item 4.2.1-5414): bound by seat key: nothing to sign in
+  if (!keylessPath(await pathNow($))) return false
   if (await heldSignIn($)) return true
   if (await heldKey($)) return false
   return !(await opensWithoutKey($))   // 0.27.15 (item 4.2.1-5333): an account connector opens the seat without a key: no key is "not opened yet", not "not signed in"
@@ -973,7 +1003,7 @@ async function signInWaiting($: any): Promise<boolean> {
 // 0.27.15 (item 4.2.1-5333): on the device path, the adopted tool source is an account connector (OAuth on /mcp), not the email-code device
 // server (kinitro_device, retired server-side by 4.2.1-4673 P4): open-domain needs no key there. A refused open-domain ends this for the session.
 async function opensWithoutKey($: any): Promise<boolean> {
-  if ((await pathNow($)) !== 'device') return false
+  if (!keylessPath(await pathNow($))) return false
   if (openRefusedSid === (await syncSession($))) return false
   const { prefix, source } = await kinitroTools($)
   return source === 'connector-adopted' && !!prefix && keylessOpen(prefix)
@@ -992,6 +1022,7 @@ async function emailStep($: any, blocks: string[]): Promise<SignIn | undefined> 
     if (reauthToldSid !== sid) { reauthToldSid = sid; blocks.push(CONNECTOR_REAUTH_ASK) }
     return undefined
   }
+  if ((await pathNow($)) === 'connector') return undefined   // 0.27.19 (item 4.2.1-5414, step 1): no email-code sign-in on the connector path
   const note = await read($, bandNoteA)
   if (note === SIGNIN_ENDED || SIGNIN_FAILED_RX.test(String(note ?? '')) || note === DEVICE_UNAVAILABLE || note === TEST_ADD || RATE_NOTE_RX.test(String(note ?? ''))) return undefined
   if (settingOf('email')) { await withBudget($, signInNow($), READ_TIMEOUT_MS); return heldSignIn($) }
@@ -1000,7 +1031,7 @@ async function emailStep($: any, blocks: string[]): Promise<SignIn | undefined> 
 }
 /** 0.27.15 (DR-5333-1): this session's adopted account connector refused open-domain without a key: it needs re-authorising. */
 async function reauthNeeded($: any): Promise<boolean> {
-  if ((await pathNow($)) !== 'device' || openRefusedSid !== (await syncSession($))) return false
+  if (!keylessPath(await pathNow($)) || openRefusedSid !== (await syncSession($))) return false
   const { prefix, source } = await kinitroTools($)
   return source === 'connector-adopted' && !!prefix && keylessOpen(prefix)
 }
@@ -1286,7 +1317,7 @@ export const AUTH_HINT = `Type /${VARIANT.command} domain to sign in`
 export const SIGNIN_NEEDED_OAUTH = 'not signed in to kinitro.ai yet; sign in through the browser: type /mcp, choose kinitro and press Authenticate (a terminal without a browser, for example over SSH: add the email-code server with claude mcp add --transport http -s user kinitro_device https://methos.kinitro.ai/mcp/device, set the sign-in path to device and start a new session)'
 export const SIGNIN_NEEDED_DEVICE = `not signed in to kinitro.ai yet; the email-code sign-in starts with ${PROBE_TOOL} action sign-in`
 export const SIGNIN_NEEDED = SIGNIN_NEEDED_OAUTH
-const signinNeeded = () => (pathMirror?.path === 'device' ? SIGNIN_NEEDED_DEVICE : SIGNIN_NEEDED_OAUTH)
+const signinNeeded = () => (pathMirror?.path === 'device' ? SIGNIN_NEEDED_DEVICE : pathMirror?.path === 'connector' ? `the kinitro.ai account connector is not connected in this session; ${CONNECTOR_REAUTH_BASE}` : SIGNIN_NEEDED_OAUTH)
 // 0.26.1: what to do depends on the surface. Cowork has no plugin sign-in (the connector of the plugin on claude.ai does it) and the Test
 // server is never bundled (a tester adds it); the email-code sign-in is only advised where it exists (Claude Code).
 export const COWORK_CONNECT = 'Connect the kinitro.ai connector of the kinitro plugin on claude.ai: Plugins > kinitro > Connectors > kinitro_ai > Connect (remove the old plugin Kinitro first, also an old Kinitro ai, with its connectors kinitro, kinitro_ai_device and kinitro_ai_device_test). Choose Sign in now, then Use your own OAuth client with client ID claude, then sign in on the kinitro.ai page. The connector works in this chat as soon as it is connected; no new chat is needed.'
@@ -1462,7 +1493,7 @@ async function kinitroTools($: any): Promise<{ prefix: string | undefined; sourc
   if (toolPrefix) return { prefix: toolPrefix, source: toolSource }
   const path = (await pathState($)).path, env = await envNow($)
   const cowork = await coworkNow($)
-  const adopt = cowork || env === 'TEST' || path === 'device'   // 0.26.1: Test and the device path have no bundled server; the server the user added (kinitro_ai_test, kinitro_device) is adopted on every surface
+  const adopt = cowork || env === 'TEST' || keylessPath(path) || !!(await seatKeyOf($))   // 0.27.19: also the connector path and a seat key; 0.26.1: Test and the device path have no bundled server; the server the user added (kinitro_ai_test, kinitro_device) is adopted on every surface
   try {
     const names: string[] = (await $.tool.list()).map((t: any) => String(t.name))
     const found = resolveKinitroTools(names, path, env, adopt)
@@ -1612,6 +1643,7 @@ const REFRESH_NOTE_RX = /^Refresh failed:/
 
 // approved domains of the connection, and the address of the seat picker (approve more domains)
 export async function refreshChoices($: any) {
+  if (await seatKeyOf($)) return   // 0.27.19 (item 4.2.1-5414): bound by seat key: one domain, one seat, nothing to choose
   if (await signInWaiting($)) return   // 0.25.0: the device path binds through the sign-in (checkSignIn)
   try {
     const seat = await mcp($, 'current-seat', {})
@@ -1825,19 +1857,24 @@ async function loadBriefing($: any) {
   lastLoadTry = Date.now()
   await noteCwd($)
   // 0.25.0: on the device path nothing is read before the sign-in is approved (a pending key answers sign_in_pending)
-  if (await signInWaiting($)) { briefingError = (await heldSignIn($)) ? 'waiting for the kinitro.ai sign-in approval' : (await reauthNeeded($)) ? `kinitro.ai refused open-domain without a session key: ${REOPEN_REAUTH}, then run /${VARIANT.command} refresh` : `not signed in (${DEVICE_HINT})`; return }   // review H1: a refused connector is re-authorised, not signed in by email code
+  if (await signInWaiting($)) { briefingError = (await heldSignIn($)) ? 'waiting for the kinitro.ai sign-in approval' : (await reauthNeeded($)) ? `kinitro.ai refused open-domain without a session key: ${REOPEN_REAUTH}, then run /${VARIANT.command} refresh` : `not signed in (${hintFor(await pathNow($))})`; return }   // review H1: a refused connector is re-authorised, not signed in by email code
   try {
+    // 0.27.19 (item 4.2.1-5414): bound by seat key: no current-seat, list-domains or open-domain (connector verbs an agent session does not
+    // answer); get-briefing with the key names the domain and the seat, and its answer is the briefing too.
+    const seatKey = await seatKeyOf($)
+    let seatGb: any
     // 0.24.0: the session key decides the seat. A held key is asked first; a refused one is dropped and a new session started.
-    let key = await heldKey($)
+    let key = seatKey ? undefined : await heldKey($)
     const keyEverHeldBefore = keyEverHeld
     let seat: any
-    if (key) {
+    if (seatKey) seatGb = await mcp($, 'get-briefing', { moment: 'start' })
+    else if (key) {
       try { seat = await mcp($, 'current-seat', {}) } catch (err: any) {
         if (!needsRecovery(String(err?.message ?? err))) throw err
         await log($, 'the session key was refused: a new session is started'); await keepKey($, null); key = undefined; keySlug = undefined
       }
     }
-    if (!key) seat = await mcp($, 'current-seat', {})
+    if (!key && !seatKey) seat = await mcp($, 'current-seat', {})
     const owned = async (slug: string) => {   // from now on the session owns this domain
       domainRef = slug; needsDomain = undefined
       if (sessionRecord && sessionRecord.domain !== slug) await saveRecordDomain($, slug)
@@ -1845,7 +1882,12 @@ async function loadBriefing($: any) {
     }
     const domainById = async (id: unknown) => (id ? ((await mcp($, 'list-domains', {}))?.domains ?? []).find((x: any) => String(x.id) === String(id)) : undefined)
     let domainId: string | undefined, agentId: string | undefined
-    if (key) {
+    if (seatKey) {
+      domainId = seatGb?.domain?.id ? String(seatGb.domain.id) : undefined
+      agentId = seatGb?.agentNodeId ? String(seatGb.agentNodeId) : seatGb?.agentNode?.id ? String(seatGb.agentNode.id) : undefined
+      if (!domainId || !agentId) throw new Error(`get-briefing with the seat key (${SEAT_KEY_VAR}) names no domain or no seat`)
+      await owned(domainId); keySlug = domainId; legacy = false   // the domain id is the session's domain reference (no slug without list-domains)
+    } else if (key) {
       // a session: its working domain is the seat of the key's row; another chosen domain is added to it (no new key)
       const want = followSeat ? undefined : await readDomainFile($)
       followSeat = false
@@ -1881,12 +1923,14 @@ async function loadBriefing($: any) {
       if (!agentId) throw new Error(noAgentNodeText(slug))
     }
     // 0.26.0 (seat choice): the seat the person asked for with set-domain; a seat that is not found leaves the default seat bound and is said once
-    if (domainRef && (await heldKey($))) {
+    if (domainRef && !seatKey && (await heldKey($))) {
       try { if (await applySeat($, domainRef)) { seat = await mcp($, 'current-seat', {}); domainId = seat?.domain?.id ?? domainId; agentId = seat?.agentNode?.id ?? agentId } }
       catch (err: any) { if (err instanceof SeatNotFound) { seatProblem = `I did not find a seat called ${err.wanted} in this domain${err.names.length ? ` (seats: ${err.names.join(', ')})` : ''}; the default seat is bound.`; await log($, `seat ${err.wanted} not found`) } else throw err }
     }
     if (!agentId) throw new Error(noAgentNodeText(seat?.domain?.name ?? 'bound domain'))
-    const [dom, agent] = await Promise.all([mcp($, 'get-node', { nodeId: domainId }), mcp($, 'get-node', { nodeId: agentId })])
+    const [dom, agent] = seatKey
+      ? [{ name: seatGb?.domain?.name }, { name: seatGb?.agentNode?.name }]
+      : await Promise.all([mcp($, 'get-node', { nodeId: domainId }), mcp($, 'get-node', { nodeId: agentId })])
     // 0.27.0 (R11, D-12): node codes are retired on the platform (graph_code_retired), so the plugin names the seat by the ids it already resolved;
     // domainCode and agentCode now hold the node NAMES of the get-node answer, as display labels only
     if (!domainId || !agentId) throw new Error('domain or agent node id not resolvable')
@@ -1895,7 +1939,7 @@ async function loadBriefing($: any) {
     const layers: string[] = []
     let set: InstructionSet | undefined
     try {
-      const gb = await mcp($, 'get-briefing', { moment: 'start' })
+      const gb = seatKey ? seatGb : await mcp($, 'get-briefing', { moment: 'start' })
       set = instructionSet(gb)
       if (gb?.agentNodeId && gb.agentNodeId !== agentId) await log($, `get-briefing served agent node ${gb.agentNodeId} (bound agent ${agentId})`)
     } catch (err: any) { await log($, `get-briefing failed: ${err?.message ?? err}`) }
@@ -1918,6 +1962,7 @@ async function loadBriefing($: any) {
     try { await update($, currentA, () => domainRef ?? '') } catch { /* ignore */ }
     try { await writeSession($, CACHE_FILE, JSON.stringify(briefing)) } catch { /* ignore */ }
     await noteInboxSeat($)
+    if (seatKey) await readSeatMirror($, String(agentId))   // 0.27.19 (item 4.2.1-5414): the mirror follows the seat's setting
     await log($, `briefing loaded for domain ${domainCode} / agent ${agentCode} via ${route}: ${raw.length} chars, layers ${briefing.layers}`)
   } catch (err: any) {
     // 0.27.12: a refused seat is shown plain, with its fix; the log keeps the scrubbed raw message
@@ -2039,6 +2084,33 @@ async function writeState($: any) {
   } catch { /* ignore */ }
 }
 
+// 0.27.19 (item 4.2.1-5414): the seat's own mirror setting, read in the bound-by-seat-key mode from the agent node's effective configuration
+// (get-node-config, key SEAT_MIRROR_KEY: "off" or false). Off stops only the OUTBOUND mirror (no turn is queued or sent to the chat); the
+// fetch of the seat's chat, the inbox wake and the heartbeat keep running, so messages to the seat still arrive. Unset or unreadable = on.
+export const SEAT_MIRROR_KEY = 'chatMirror'
+let seatMirrorOff = false
+let seatMirrorFrom = ''   // what status says about it
+export function seatMirrorOffOf(answer: any): boolean {
+  const pick = (o: any) => (o && typeof o === 'object' ? o[SEAT_MIRROR_KEY] : undefined)
+  const v = pick(answer?.effective) ?? pick(answer?.own) ?? pick(answer?.config) ?? pick(answer)
+  return v === false || String(v ?? '').trim().toLowerCase() === 'off'
+}
+async function readSeatMirror($: any, agentId: string) {
+  try {
+    seatMirrorOff = seatMirrorOffOf(await mcp($, 'get-node-config', { node: agentId }))
+    seatMirrorFrom = `seat setting ${SEAT_MIRROR_KEY}=${seatMirrorOff ? 'off' : 'on'}`
+  } catch (err: any) { seatMirrorOff = false; seatMirrorFrom = 'seat setting unreadable, on'; await log($, `seat mirror setting not read: ${String(err?.message ?? err).slice(0, 200)}`) }
+  await log($, `${SEAT_MIRROR_KEY}: outbound mirror ${seatMirrorOff ? 'off' : 'on'} (${seatMirrorFrom}); inbound messages are fetched either way`)
+}
+
+/** 0.27.19 (item 4.2.1-5414): what current-seat and list-domains answer in the bound-by-seat-key mode (from the briefing; never the key). */
+function seatKeyView(verb: string): Record<string, unknown> {
+  const domain = briefing ? { id: briefing.domainId ?? null, name: briefing.domainName ?? null } : null
+  const note = `This session is bound by its seat key (${SEAT_KEY_MODE}); domain and seat are fixed.`
+  if (verb === 'list-domains') return { mode: SEAT_KEY_MODE, domains: domain ? [{ ...domain, approved: true }] : [], note }
+  return { mode: SEAT_KEY_MODE, domain, agentNode: briefing ? { id: briefing.agentNodeId ?? null, name: briefing.agentName ?? null } : null, ...(briefing ? {} : { problem: briefingError ?? 'the briefing is not loaded yet' }), note }
+}
+
 // the mirroring switch, read from STATE_FILE at every use (survives reloads; absent file or field = on)
 async function mirrorEnabled($: any): Promise<boolean> {
   if ((await wakeMode($)) === 'off' || dupSilent()) return false   // 0.26.0 (P2): wake off / probe off silences the mirror for this session; P8: so does a newer copy
@@ -2071,7 +2143,7 @@ async function setMirror($: any, enable: boolean) {
 async function refreshTick($: any) {
   if (bindBlocked()) return true   // 0.27.12: a refused seat waits for the person; the start timer stops
   if (briefing?.source === 'kinitro.ai') return true
-  if ((await pathNow($)) === 'device' && !(await heldKey($)) && !(await heldSignIn($)) && !(await kinitroTools($)).source) return false   // 0.27.15: the connector may not be listed yet: look again at the next tick
+  if (keylessPath(await pathNow($)) && !(await heldKey($)) && !(await heldSignIn($)) && !(await kinitroTools($)).source) return false   // 0.27.15: the connector may not be listed yet: look again at the next tick
   if (await signInWaiting($)) return true   // 0.25.0: the device sign-in binds the session itself; no refresh loop
   const cached = briefing
   await loadBriefing($)
@@ -2198,7 +2270,7 @@ function cut(t: string): string { return t.length > MAX_TEXT ? t.slice(0, MAX_TE
 
 // send every unsent outbox entry; keep at most BOX_MAX entries (oldest sent ones go first)
 async function flushOutbox($: any) {
-  if (flushing || !(await mirrorEnabled($))) return
+  if (flushing || seatMirrorOff || !(await mirrorEnabled($))) return   // 0.27.19: the seat's mirror setting off sends no turn
   flushing = true
   try {
     const box = await readJson<OutEntry[]>($, OUTBOX_FILE, [])
@@ -2254,7 +2326,7 @@ async function migrateLegacyOutbox($: any) {
 }
 
 async function queueTurn($: any, planned: { turnId: string; prompt: string; promptFrom?: 'agent'; answer: string }[]) {
-  if (planned.length === 0 || !(await mirrorEnabled($))) return   // off: nothing is queued, so nothing is sent later
+  if (planned.length === 0 || seatMirrorOff || !(await mirrorEnabled($))) return   // off: nothing is queued, so nothing is sent later (0.27.19: also the seat's mirror setting off)
   let sid = ''
   try { sid = await $.session.id() } catch { /* ignore */ }
   const box = await readJson<OutEntry[]>($, OUTBOX_FILE, [])
@@ -2726,6 +2798,7 @@ async function sessionLine($: any): Promise<string> {
 }
 
 async function signInLine($: any): Promise<string> {
+  if (await seatKeyOf($)) return `mode: ${SEAT_KEY_MODE} (the session key comes from ${SEAT_KEY_VAR}, never shown; no open-domain, no sign-in)`   // 0.27.19 (item 4.2.1-5414)
   if (await coworkNow($)) return 'sign-in: connector login on claude.ai'   // 0.26.1: Cowork has no plugin sign-in path
   const st = await pathState($)
   const si = await heldSignIn($)
@@ -2796,7 +2869,7 @@ async function statusText($: any): Promise<string> {
     ruleStatusLine(),
     `test armed: ${testArmed} · compactions seen: ${compactions} · post-compact pending: ${compactedPending}`,
     `ui comments: ${openComments.length}${commentsTruncated ? '+' : ''} open (last check ${lastCommentCheck}, last told ${commentInjectedAt ? new Date(commentInjectedAt).toISOString() : '-'}${lastCommentError ? ', last error: ' + lastCommentError : ''})`,
-    `Chat mirroring: ${(await mirrorEnabled($)) ? 'on' : 'off'}`,
+    `Chat mirroring: ${(await mirrorEnabled($)) ? (seatMirrorOff ? 'off for turns (seat setting), inbound messages on' : 'on') : 'off'}${seatMirrorFrom ? ` (${seatMirrorFrom})` : ''}`,
     await wakeStatusLine($),
     `chat mirror: ${mirrorSent} turns sent, ${mirrorDup} already present, agent ${lastMirrorTarget}${lastMirrorError ? ' · last error: ' + lastMirrorError : ''} · inbox ${inboxNew} new since start, last fetch ${lastFetch} · not mirrored: ${autoSkipped} automatic prompts (answer sent alone), ${inboxSkipped} prompts from the chat`,
   ].join('\n')
@@ -3349,11 +3422,12 @@ async function diagnose($: any): Promise<Record<string, unknown>> {
   if (copies.length) problems.push({ problem: `Another kinitro.ai plugin is active in this session (${copies.join(', ')})${dupState?.higher ? '; it is newer, so this copy stays silent' : ''}.`, fix: `Remove it: ${removeSteps(sf.kind)}.` })
   return {
     version: VERSION, surface: sf.name, environment: envName(env),
+    mode: (await seatKeyOf($)) ? SEAT_KEY_MODE : `sign-in path ${(await pathState($)).path}`,   // 0.27.19 (item 4.2.1-5414)
     connection: { kind: source === 'connector-adopted' ? 'account connector' : source === 'bundled' ? 'bundled' : source ? SOURCE_LABEL[source] : 'none', prefix: prefix ?? null },
     signedIn: key ? 'yes' : si ? 'pending' : 'no', keyHeld: key,
     domain: briefing?.domainName ?? domainRef ?? null, seat: seatName ?? briefing?.agentName ?? null,
     keyRecovery: recovery ? { renewed: recovery.renewed, lastAt: new Date(recovery.at).toISOString(), failed: !recovery.ok } : null, bindProblem: bindProblem?.code ?? null,
-    mirror: { on: mirror, lastSentAt: lastMirrorAt ?? null, lastError: lastMirrorError ?? null },
+    mirror: { on: mirror && !seatMirrorOff, ...(seatMirrorFrom ? { inbound: mirror, seatSetting: seatMirrorFrom } : {}), lastSentAt: lastMirrorAt ?? null, lastError: lastMirrorError ?? null },
     inboxWake: { state: wh.state, lastFetchAt: wakeBeatAt === undefined ? null : new Date(wakeBeatAt).toISOString(), ageSeconds: wh.ageMs === undefined ? null : Math.round(wh.ageMs / 1000) },
     heartbeat: { everyMinutes: HEARTBEAT_MS / 60000, lastAt: lastHeartbeatAt === undefined ? null : new Date(lastHeartbeatAt).toISOString(), repeats: repeatsSent, connectionLostSince: lostSince === undefined ? null : new Date(lostSince).toISOString() },
     briefingLoadedAt: briefing?.loadedAt ?? null,
@@ -3446,6 +3520,9 @@ export async function armWakeTimer($: any, rearm: boolean) {
 // the active part of a session start: state, cache, timers. full=false (the lazy start, P3) leaves the seat read and the refresh timer to session.start; the wake timer is armed on both paths (0.27.16).
 async function activateSession($: any, full: boolean) {
   const sid = await syncSession($)
+  // 0.27.19 (item 4.2.1-5414): the seat key is named in the log by its variable only, never by its value
+  if (await seatKeyOf($)) await log($, `${SEAT_KEY_MODE}: the session key comes from ${SEAT_KEY_VAR}; no open-domain, no sign-in`)
+  else if (seatKeyRead?.malformed) await log($, `${SEAT_KEY_VAR} is set but is not a session key; it is ignored`)
   await pathState($)   // 0.25.0 (R1): the sign-in path of this Claude session, decided once and logged
   await readState($)
   await migrateLegacyOutbox($)
@@ -3635,6 +3712,15 @@ export const register: Register = (on, opts) => {
     const path = await pathNow($)
     if (isOwn && !(await coworkNow($)) && isDevice !== (path === 'device')) return { deny: `${VARIANT.name} works through ${expectedPrefix(path, env)} in this session; use those tools.` }   // R2
     if (authVerb) return next(e)
+    // 0.27.19 (item 4.2.1-5414): bound by seat key. The connector verbs are not served to an agent session: open-domain is refused here
+    // (the seat is fixed), current-seat and list-domains are answered from the loaded briefing; every other verb carries the seat key.
+    if (await seatKeyOf($)) {
+      if (verb === 'open-domain') return { deny: SEAT_KEY_NO_OPEN }
+      if (verb === 'current-seat' || verb === 'list-domains') {
+        if (!briefing) await withBudget($, waitForBriefing($), TOOL_BUDGET_MS)
+        return { result: JSON.stringify(seatKeyView(verb)) }
+      }
+    }
     // R5: the plugin signs in itself, never through the model. 0.25.7: the host shows the plugin's OWN $.mcp.call to this hook too
     // (measured 26.10.2026 on Claude Code 2.1.310: "$.mcp.call(...sign-in) refused: The kinitro-ai plugin signs in itself"), so
     // 0.25.0 to 0.25.6 denied their own sign-in and no request ever reached the server. The plugin's call is told apart by the
@@ -3691,6 +3777,7 @@ export const register: Register = (on, opts) => {
     if (await dormantNow($)) return next(e)   // 0.24.3: no probe in a headless session (until it is woken)
     const action = e.action ?? 'status'
     if (action === 'off') return { result: JSON.stringify(await wakeOff($)) }   // 0.26.0 (P2): silences this session; "on" brings it back
+    if (['set-domain', 'selection-start', 'selection-done', 'open-domain', 'sign-in', 'sign-in-check'].includes(String(action)) && (await seatKeyOf($))) return { result: JSON.stringify({ status: 'error', mode: SEAT_KEY_MODE, message: SEAT_KEY_NO_OPEN }) }   // 0.27.19 (item 4.2.1-5414)
     if (action === 'on') return { result: JSON.stringify(await wakeOn($)) }
     if (action === 'env') {   // 0.26.0 (P5): not listed in the probe description: Test is hidden from normal users
       const v = String(e.value ?? '').trim().toLowerCase()
@@ -3710,6 +3797,7 @@ export const register: Register = (on, opts) => {
         await log($, `email setting stored: ${emailMask(given)}`)
       }
       if (await coworkNow($)) return { result: JSON.stringify({ status: 'error', message: COWORK_CONNECT }) }   // 0.26.1: Cowork has no plugin sign-in
+      if ((await pathNow($)) === 'connector') return { result: JSON.stringify({ status: 'error', message: `This cloud session works through the kinitro.ai account connector; there is no email-code sign-in. ${CONNECTOR_REAUTH_FIX}` }) }   // 0.27.19 (item 4.2.1-5414)
       if ((await pathNow($)) !== 'device') return { result: JSON.stringify({ status: 'error', message: 'The sign-in path of this session is the browser (OAuth): type /mcp, choose kinitro and press Authenticate. For the email code add the server kinitro_device (claude mcp add --transport http -s user kinitro_device https://methos.kinitro.ai/mcp/device), set the sign-in path to device with the probe action sign-in-path, and start a new session.' }) }
       return { result: JSON.stringify(await signInNow($)) }
     }
@@ -3879,7 +3967,7 @@ export const register: Register = (on, opts) => {
     // sign-in is pending looks again (at most 3 s) and tells the agent the link; a code typed here is not mirrored
     const signInBlocks: string[] = []
     let codeTyped = false
-    if ((await pathNow($)) === 'device' && !(e as any).agentId) {
+    if (keylessPath(await pathNow($)) && !(e as any).agentId) {
       const sid = await syncSession($)
       const defer = !(await heldKey($)) && !(await heldSignIn($)) && (await reopenFirst($))   // 0.27.15 (item 4.2.1-5333): the seat is reopened first; the email step waits for a refusal
       const first = !defer && firstDeviceSid !== sid
@@ -3895,7 +3983,7 @@ export const register: Register = (on, opts) => {
     }
     if (!briefing) await waitForBriefing($); else await ensureKey($)
     // 0.27.15 (item 4.2.1-5333, criterion 4): after the reopen attempt. Refused: the email-code sign-in, once. Not refused and still no key: open-domain first.
-    if ((await pathNow($)) === 'device' && !(e as any).agentId && !bindBlocked() && !(await heldKey($)) && !(await heldSignIn($))) {   // a refused seat is told by 5090's seat block, not here
+    if (keylessPath(await pathNow($)) && !(e as any).agentId && !bindBlocked() && !(await heldKey($)) && !(await heldSignIn($))) {   // a refused seat is told by 5090's seat block, not here
       const sid = await syncSession($)
       if (await opensWithoutKey($)) { if (reopenToldSid !== sid) { reopenToldSid = sid; signInBlocks.push(await reopenAsk($)) } }
       else if (openRefusedSid === sid && firstDeviceSid !== sid) { firstDeviceSid = sid; const si = await emailStep($, signInBlocks); if (si) signInBlocks.push(signInContextBlock(si)) }
