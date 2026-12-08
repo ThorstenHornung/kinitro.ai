@@ -253,7 +253,7 @@ let refusedSeats = new Set<string>()              // agent node ids kinitro.ai r
 let recovery: { at: number; ok: boolean; renewed: number; code?: BindProblem['code'] | 'approval' } | undefined
 const seatFileToldSlugs = new Set<string>()       // the refused seat setting file is logged once per domain and session
 let bindToldKey = ''                              // the seat problem told once in the prompt context: `${sid}|${code}|${agentId}`
-let openRefusedSid: string | undefined            // 0.27.15 (item 4.2.1-5333): this session's tool source refused open-domain without a key: the device sign-in rules apply again
+let openRefusedSid: string | undefined            // 0.27.15 (item 4.2.1-5333): this session's tool source refused open-domain without a key: no automatic open until the person acts (refresh, reload, set-domain clear it: one more keyless open); the connector needs re-authorising
 let reopenToldSid: string | undefined             // 0.27.15: the reopen hint was given once in this session
 let reauthToldSid: string | undefined             // 0.27.15 (DR-5333-1): the connector re-authorisation hint was given once in this session
 let bindLock: Promise<unknown> = Promise.resolve()
@@ -319,7 +319,7 @@ async function recoverySeat($: any, slug: string): Promise<string | undefined> {
   let v: { sid: string; slug: string; id: string } | null = null
   try { v = await read($, seatBoundA) } catch { /* ignore */ }
   const held = v && v.sid === (await syncSession($)) && v.slug === slug ? v.id : undefined
-  const id = held ?? (briefing && briefing.domainRef === slug ? briefing.agentNodeId : undefined) ?? (await recordSeat($, slug)) ?? (await cachedSeat($, slug))   // 0.27.15: after a restart the record (else this session's cache) names the seat
+  const id = held ?? (briefing && briefing.domainRef === slug ? briefing.agentNodeId : undefined) ?? (await recordSeat($, slug)) ?? ((await recordHasEnv($)) ? undefined : await cachedSeat($, slug))   // 0.27.15: after a restart the record (else, for a record without env, this session's cache) names the seat
   return id && !refusedSeats.has(id) ? id : undefined
 }
 // 0.27.15 (item 4.2.1-5333): a record written before 0.27.15 has no seat; this session's own briefing cache (its file name carries the session id) names it
@@ -548,7 +548,7 @@ async function chosenIdFor($: any, slug: string | undefined): Promise<string | u
   }
   if (domainChoice?.slug === slug) return domainChoice.id
   await sessionHome($)
-  return sessionRecord?.domain === slug && sessionRecord.domainId ? sessionRecord.domainId : undefined   // 0.27.15: after a restart the record keeps the chosen id (4831: a slug is never resolved by name again)
+  return sessionRecord?.domain === slug && sessionRecord.domainId && (sessionRecord.env ?? 'PROD') === (await envNow($)) ? sessionRecord.domainId : undefined   // 0.27.15 (review M1: only in the environment it was recorded in): after a restart the record keeps the chosen id (4831: a slug is never resolved by name again)
 }
 async function keepDomainChoice($: any, slug: string, id: string) {
   domainChoice = { sid: await syncSession($), slug, id }
@@ -789,7 +789,8 @@ export function reopenAskText(prefix: string, domain?: string, agent?: string): 
 }
 // 0.27.15 (DR-5333-1 Q1 b, criterion 4, refused): open-domain without a key was refused on an adopted connector: the connector is not authorised. No email-code sign-in (the email-code server is retired: 410 on /mcp/device).
 const CONNECTOR_REAUTH_ASK = `kinitro.ai refused open-domain without a session key: the kinitro.ai connector of this session is not authorised. Tell the user once, in this sentence: "Re-authorise the kinitro.ai connector (claude.ai: Settings > Connectors > kinitro_ai > Connect; Claude Code: /mcp, choose kinitro_ai, Authenticate), then tell me." Do not ask for an email address, a password or a code.`
-const CONNECTOR_REAUTH_FIX = `Re-authorise the kinitro.ai connector: claude.ai Settings > Connectors > kinitro_ai > Connect (Claude Code: /mcp, choose kinitro_ai, Authenticate), then run /${VARIANT.command} refresh.`
+const CONNECTOR_REAUTH_BASE = 'Re-authorise the kinitro.ai connector: claude.ai Settings > Connectors > kinitro_ai > Connect (Claude Code: /mcp, choose kinitro_ai, Authenticate)'
+const CONNECTOR_REAUTH_FIX = `${CONNECTOR_REAUTH_BASE}, then run /${VARIANT.command} refresh.`
 const CODE_TYPED = 'The user typed what looks like the sign-in code here. Tell them to type it only on the kinitro.ai page; do not repeat it.'
 const MODEL_SIGN_IN = `The ${VARIANT.name} plugin signs in itself: call ${PROBE_TOOL} with {"action": "sign-in"}.`
 
@@ -1182,7 +1183,8 @@ async function saveRecordDomain($: any, slug: string) {
   await sessionHome($)
   if (!recordPath || !sessionRecord) return
   const { agent: _a, domainId: _d, env: _e, ...rest } = sessionRecord
-  sessionRecord = { ...(sessionRecord.domain === slug ? sessionRecord : rest), domain: slug, updatedAt: new Date().toISOString() }   // 0.27.15: a seat of another domain is dropped
+  const sameSeat = sessionRecord.domain === slug && (sessionRecord.env ?? 'PROD') === (await envNow($))   // review M1: a seat of another environment is dropped too
+  sessionRecord = { ...(sameSeat ? sessionRecord : rest), domain: slug, updatedAt: new Date().toISOString() }   // 0.27.15: a seat of another domain is dropped
   try { await $.fs.write(recordPath, JSON.stringify(sessionRecord)) } catch { /* ignore */ }
 }
 // 0.27.15 (item 4.2.1-5333): the seat this session works as, in its record: a container restart loses the host state, not this file. Never a key.
@@ -1191,10 +1193,17 @@ async function saveRecordSeat($: any, slug: string, agent: string, domainId: str
   if (!recordPath || !sessionRecord) return
   const env = await envNow($)
   if (sessionRecord.domain === slug && sessionRecord.agent === agent && sessionRecord.env === env && (!domainId || sessionRecord.domainId === domainId)) return
-  sessionRecord = { ...sessionRecord, domain: slug, agent, env, ...(domainId ? { domainId } : {}), updatedAt: new Date().toISOString() }
+  const { domainId: oldId, ...noId } = sessionRecord
+  const base = sessionRecord.agent && (sessionRecord.env ?? 'PROD') !== env ? noId : sessionRecord   // review M1: an id recorded in the other environment is not kept
+  sessionRecord = { ...base, domain: slug, agent, env, ...(domainId ? { domainId } : {}), updatedAt: new Date().toISOString() }
   try { await $.fs.write(recordPath, JSON.stringify(sessionRecord)) } catch { /* ignore */ }
 }
 // the seat of the record for `slug`, when it was written in this environment
+/** 0.27.15 (review M1): the record names an environment, so its seat decides alone: this session's cache (which has none) is not consulted. */
+async function recordHasEnv($: any): Promise<boolean> {
+  await sessionHome($)
+  return !!sessionRecord?.env
+}
 async function recordSeat($: any, slug: string): Promise<string | undefined> {
   await sessionHome($)
   return sessionRecord?.domain === slug && sessionRecord.agent && (sessionRecord.env ?? 'PROD') === (await envNow($)) ? sessionRecord.agent : undefined
@@ -1720,6 +1729,7 @@ async function bindDomain($: any, slug: string): Promise<BindResult> {
   const prev = { briefing, domainRef, keySlug, seatName, keySeatId }
   await writeDomainFiles($, slug)
   briefing = undefined; needsDomain = undefined; domainRef = undefined; bindProblem = undefined
+  openRefusedSid = undefined; reauthToldSid = undefined   // 0.27.15 (review H1): an explicit bind by the person gets exactly one more keyless open
   await writeState($)
   lastAmbiguity = undefined
   await loadBriefing($)
@@ -1788,7 +1798,7 @@ async function loadBriefing($: any) {
   lastLoadTry = Date.now()
   await noteCwd($)
   // 0.25.0: on the device path nothing is read before the sign-in is approved (a pending key answers sign_in_pending)
-  if (await signInWaiting($)) { briefingError = (await heldSignIn($)) ? 'waiting for the kinitro.ai sign-in approval' : `not signed in (${DEVICE_HINT})`; return }
+  if (await signInWaiting($)) { briefingError = (await heldSignIn($)) ? 'waiting for the kinitro.ai sign-in approval' : (await reauthNeeded($)) ? `kinitro.ai refused open-domain without a session key: ${REOPEN_REAUTH}, then run /${VARIANT.command} refresh` : `not signed in (${DEVICE_HINT})`; return }   // review H1: a refused connector is re-authorised, not signed in by email code
   try {
     // 0.24.0: the session key decides the seat. A held key is asked first; a refused one is dropped and a new session started.
     let key = await heldKey($)
@@ -1835,7 +1845,7 @@ async function loadBriefing($: any) {
         try { await update($, approvedA, () => approved.map((x: any) => ({ slug: String(x.slug), name: String(x.name) }))); await update($, chooserA, () => true); await update($, currentA, () => null) } catch { /* ignore */ }
         throw new Error(needsDomain)
       }
-      const keep = await recoverySeat($, slug)   // 0.27.12: a session that held a seat here re-opens as that seat; a first open has none
+      const keep = (await seatWishFor($, slug)) ? undefined : await recoverySeat($, slug)   // 0.27.12: a session that held a seat here re-opens as that seat; a first open has none. 0.27.15 (review L1): an explicit seat choice wins
       const d = await openSession($, { slug, ...(keep ? { agent: keep } : {}) })
       if (keep && !keyEverHeldBefore && (await heldKey($))) await log($, `reopened ${slug} as the seat ${seatName ?? keep}, without a person (no session key was held)`)   // 0.27.15
       await owned(slug)
@@ -1893,7 +1903,7 @@ async function loadBriefing($: any) {
       try { await update($, chooserA, () => true); await update($, bandNoteA, () => null) } catch { /* ignore */ }
       if (lastApprovalLogged !== a.request) { lastApprovalLogged = a.request; await log($, `approval needed for ${a.slug} (request ${a.request.slice(0, 8)})`) }
     } else {
-      await noteOpenRefused($, String(err?.message ?? err))   // 0.27.15
+      { const m = String(err?.message ?? err); if (m.startsWith('open-domain:')) await noteOpenRefused($, m) }   // 0.27.15 (review L2): only a refusal of the open-domain call itself marks the source
       if (bindBlocked() && !(err instanceof DomainAmbiguous)) await noteBindProblem($, bindProblem!.slug)
       await log($, `briefing FAILED: ${scrubKey(String(err?.message ?? err))}`)
     }
@@ -3050,7 +3060,7 @@ const FIX = {
   seat: { terminal: `Tell me which seat to work as (/${VARIANT.command} <domain> <seat>), or put the right agent node id in ~/${AGENT_FILE} and run /${VARIANT.command} refresh.`, desktop: `Tell me which seat to work as (/${VARIANT.command} <domain> <seat>), or put the right agent node id in ~/${AGENT_FILE} and run /${VARIANT.command} refresh.`, cowork: 'Tell me which seat to work as and I will choose it.', background: `Call ${PROBE_TOOL} with action set-domain, the domain and the seat.` },
   keyLost: { terminal: `Run /${VARIANT.command} refresh; if it still fails, ask me to sign in to kinitro.ai again.`, desktop: `Run /${VARIANT.command} refresh; if it still fails, ask me to sign in to kinitro.ai again.`, cowork: 'Ask me to refresh the instructions; if it still fails, ask me to sign in to kinitro.ai again.', background: `Call ${PROBE_TOOL} with action refresh.` },
   reopen: { terminal: REOPEN_FIX_RUN, desktop: REOPEN_FIX_RUN, cowork: `Ask me to refresh the instructions: the plugin calls open-domain for this session's seat. Only if kinitro.ai refuses it, ${REOPEN_REAUTH}.`, background: `Call ${PROBE_TOOL} with action refresh (it calls open-domain for this session's seat); only if kinitro.ai refuses it, tell the user to re-authorise the kinitro.ai connector (${REOPEN_REAUTH_WHERE}).` },
-  reauth: { terminal: CONNECTOR_REAUTH_FIX, desktop: CONNECTOR_REAUTH_FIX, cowork: CONNECTOR_REAUTH_FIX, background: CONNECTOR_REAUTH_FIX },
+  reauth: { terminal: CONNECTOR_REAUTH_FIX, desktop: CONNECTOR_REAUTH_FIX, cowork: `${CONNECTOR_REAUTH_BASE}, then ask me to refresh the instructions.`, background: `${CONNECTOR_REAUTH_BASE}, then call ${PROBE_TOOL} with action refresh.` },   // review L5: kind-specific wording
   wake: { terminal: WAKE_FIX, desktop: WAKE_FIX, cowork: WAKE_FIX, background: WAKE_FIX },
   mirror: { terminal: `Wait a minute and run /${VARIANT.command} status again; if it stays, run /${VARIANT.command} refresh.`, desktop: `Wait a minute and run /${VARIANT.command} status again; if it stays, run /${VARIANT.command} refresh.`, cowork: 'Wait a minute and ask me for the status again; if it stays, ask me to refresh.', background: `Call ${PROBE_TOOL} with action refresh.` },
 } as const
@@ -3427,7 +3437,7 @@ export const register: Register = (on, opts) => {
       if (!url) { try { url = String(JSON.parse(text)?.approvalUrl ?? '') } catch { /* no link */ } }
       return { result: JSON.stringify(signInResult({ url, mask: si?.mask ?? 'your address' })) }
     }
-    if (verb === 'open-domain' && r?.isError && !binding) await noteOpenRefused($, text)   // 0.27.15: the model's own open-domain was refused: the email sign-in applies
+    if (verb === 'open-domain' && r?.isError && !binding) await noteOpenRefused($, text)   // 0.27.15: the model's own open-domain was refused: the connector needs re-authorising
     if (verb === 'open-domain' && !r?.isError && !r?.deny) {
       const k = sessionKeyOf(text)
       if (k) { await keepKey($, k); legacy = false }
@@ -3564,6 +3574,7 @@ export const register: Register = (on, opts) => {
     }
     if (action === 'refresh') {   // 0.26.0 (P9): alias of reload; the start-moment briefing is re-read and injected once at the next prompt
       needsDomain = undefined; bindProblem = undefined
+      openRefusedSid = undefined; reauthToldSid = undefined   // 0.27.15 (review H1): an explicit refresh gets exactly one more keyless open
       const kept = briefing
       await loadBriefing($)
       if (!briefing) { briefing = kept; return { result: JSON.stringify({ status: 'error', message: scrubKey(`The instructions could not be refreshed${briefingError ? `: ${briefingError.slice(0, 160)}` : ''}.`) }) } }
@@ -3577,7 +3588,7 @@ export const register: Register = (on, opts) => {
       return { result: JSON.stringify({ status: 'ok', follow: enable, message: enable ? 'The browser pane now opens what the agent writes.' : 'The browser pane no longer follows what the agent writes.' }) }
     }
     if (action === 'status') return { result: JSON.stringify({ ...(await diagnose($)), details: (await statusText($)).split('\n') }) }
-    if (action === 'reload') { needsDomain = undefined; bindProblem = undefined; await loadBriefing($) }
+    if (action === 'reload') { needsDomain = undefined; bindProblem = undefined; openRefusedSid = undefined; reauthToldSid = undefined; await loadBriefing($) }
     if (action === 'test-mode') { const enable = String(e.value ?? 'on') !== 'off'; await update($, testModeA, () => enable); await log($, `test mode ${enable ? 'on' : 'off'}`) }
     if (action === 'mirror') await setMirror($, String(e.value ?? 'on') !== 'off')
     if (action === 'arm-test') { testArmed = true; await writeState($) }

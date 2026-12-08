@@ -157,6 +157,83 @@ describe('seat self-reconnect after a restart (item 4.2.1-5333)', () => {
     expect(ctx[2]).not.toMatch(/sign-in", "email"/)
   })
 
+  test('S4b (review H1): after a refusal an explicit refresh opens once more, holds the key and names neither a sign-in command nor an email', AUTO, async ($, on) => {
+    const s = newSrv({ refuseOpen: true })
+    const w = mk(on, s)
+    await start($)
+    await notice($)
+    expect(s.opened).toHaveLength(1)
+    expect(w.ctx[0]).not.toContain('Run /kinitro sign-in')   // the marker says to re-authorise, not to sign in by email code
+    await notice($)                                          // the next load attempt must not turn the marker into "not signed in (Run /kinitro sign-in)"
+    expect(w.ctx[1]).not.toContain('Run /kinitro sign-in')
+    expect(JSON.stringify(await statusOf($))).not.toContain('Run /kinitro sign-in')
+    s.refuseOpen = false                                       // the person re-authorised the connector
+    const r = await probe($, 'refresh')
+    expect(s.opened).toHaveLength(2)                           // exactly one more keyless open
+    expect(s.opened[1]).toEqual({ domain: 'dom-methos', agent: SEAT, keyed: false })
+    const st = await statusOf($)
+    expect([st.keyHeld, st.signedIn, st.problems]).toEqual([true, 'yes', []])
+    await notice($)
+    const after = [r, JSON.stringify(st), ...w.ctx.slice(2)].join(SEP)
+    expect(after).not.toMatch(/email/i)
+    expect(after).not.toContain('Run /kinitro sign-in')
+    expect(s.opened).toHaveLength(2)
+  })
+
+  test('S4d (review H1): after a refusal an explicit set-domain opens once more and holds the key', AUTO, async ($, on) => {
+    const s = newSrv({ refuseOpen: true })
+    mk(on, s)
+    await start($)
+    await notice($)
+    expect(s.opened).toHaveLength(1)
+    s.refuseOpen = false
+    await probe($, 'set-domain', { domain: 'methos' })
+    expect(s.opened).toHaveLength(2)
+    expect((await statusOf($)).keyHeld).toBe(true)
+  })
+
+  test('S4c (review H1): a refused refresh is one open, not a loop, and the status fix names the connector', AUTO, async ($, on) => {
+    const s = newSrv({ refuseOpen: true })
+    mk(on, s)
+    await start($)
+    await notice($)
+    await probe($, 'refresh'); await probe($, 'refresh')
+    expect(s.opened).toHaveLength(3)                           // one per explicit refresh, none by itself
+    expect((await statusOf($)).problems).toContainEqual({ problem: 'You are not signed in to kinitro.ai.', fix: REAUTH_FIX })
+  })
+
+  test('S7c (review M1): set-domain in a record of the other environment drops its seat and domain id even when the open then fails', AUTO, async ($, on) => {
+    const s = newSrv({ refuseOpen: true })
+    const w = mk(on, s, [[REC, record({ env: 'TEST', domainId: 'dom-methos-test' })]])
+    await start($)
+    await probe($, 'set-domain', { domain: 'methos' })
+    const rec = JSON.parse(w.files.get(REC)!)
+    expect([rec.agent, rec.domainId, rec.env]).toEqual([undefined, undefined, undefined])
+  })
+
+  test('S12 (review L2): a refused list-domains is no refusal of open-domain: the source is not marked, the reopen problem stays', AUTO, async ($, on) => {
+    const s = newSrv()
+    const verbs = server(s)
+    verbs['list-domains'] = () => refuse({ status: 'error', code: 'session_key_required', message: 'This call needs a session key: call open-domain.' })
+    const w = makeWorld(on, { files: new Map([[REC, record()]]), cwd: '/w/b', root: '/w/b', sid: SID, env: CLOUD, tools: VERBS.map((v) => P + v), verbs: verbs as any })
+    on('prompt.submit', async (_$: any, e: any) => ({ text: e.text }))
+    on('clock.sleep', async () => ({ value: undefined }))
+    await start($)
+    await notice($)
+    expect(s.opened).toEqual([])                               // list-domains failed, open-domain was never called
+    expect(w.sent.some((x) => x.verb === 'list-domains')).toBe(true)
+    const st = await statusOf($)
+    expect(JSON.stringify(st.problems)).not.toContain('not signed in')   // not marked refused: the reopen problem stays, no re-authorisation
+  })
+
+  test('S13 (review L1): an explicit seat choice wins over the recorded seat: the first open already names the chosen seat', AUTO, async ($, on) => {
+    const s = newSrv()
+    mk(on, s, [[REC, record()]])
+    await start($)
+    await probe($, 'set-domain', { domain: 'methos', seat: OTHER })
+    expect(s.opened.filter((o) => !o.keyed)).toEqual([{ domain: 'dom-methos', agent: OTHER, keyed: false }])   // never the recorded seat first
+  })
+
   test('S5b: the connector is not listed yet at the first turn: no email is asked; once it is listed the next verb reopens the seat and answers ok', AUTO, async ($, on) => {
     const s = newSrv()
     const w = mk(on, s, [[REC, record()]], [])
@@ -197,6 +274,15 @@ describe('seat self-reconnect after a restart (item 4.2.1-5333)', () => {
     await start($)
     await notice($)
     expect(s.opened).toEqual([{ domain: 'dom-methos', agent: undefined, keyed: false }])
+  })
+  test('S7b (review M1): a record of the other environment gives neither its domain id nor this session\'s cache seat: one open on the domain that exists here, no agent', AUTO, async ($, on) => {
+    const s = newSrv()
+    const w = mk(on, s, [[REC, record({ env: 'TEST', domainId: 'dom-methos-test' })], [CACHE, JSON.stringify({ raw: '## Persona\nP', code: 'x', loadedAt: '2026-12-07T00:00:00Z', domainRef: 'methos', agentNodeId: SEAT, domainId: 'dom-methos' })]])
+    await start($)
+    await notice($)
+    expect(s.opened).toEqual([{ domain: 'dom-methos', agent: undefined, keyed: false }])   // the id of the other environment would throw "not in list-domains any more"
+    const rec = JSON.parse(w.files.get(REC)!)
+    expect([rec.env, rec.domainId]).toEqual(['PROD', 'dom-methos'])   // the record now describes this environment
   })
 
   test('S9: the record keeps the chosen domain id: two domains called methos are no question after a restart', AUTO, async ($, on) => {
