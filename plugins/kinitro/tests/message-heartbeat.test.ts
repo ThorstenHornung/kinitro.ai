@@ -55,8 +55,8 @@ const deliveredOf = (w: any) => JSON.parse(String(w.files.get(DELIVERED) ?? '{}'
 const typed = ($: any, text = 'hello') => $.prompt.submit({ text, origin: { kind: 'composer' } } as any)
 const tick = async (clock: any, n = 1) => { for (let i = 0; i < n; i++) await clock.advance(60_000) }
 
-describe('message heartbeat (0.27.17)', () => {
-  test('HB1 redelivery: a wake whose turn never started is handed again at the next heartbeat, marked as a repeat; once its turn starts, never again', { timeoutMs: 60000 }, async ($, on) => {
+describe('message heartbeat (0.27.17, 0.27.18)', () => {
+  test('HB1 (0.27.18) no double turn: a heartbeat during a woken turn longer than 15 minutes does not wake the message again; the completion of the turn delivers it', { timeoutMs: 60000 }, async ($, on) => {
     const clock = mock.clock(on, { now: now0 })
     const srv = newSrv([row(ID1, 'please review item 5139')])
     const { w, prompts } = mk(on, srv)
@@ -65,33 +65,40 @@ describe('message heartbeat (0.27.17)', () => {
     expect(wakes(prompts)).toHaveLength(1)
     expect(wakes(prompts)[0].text).toContain('please review item 5139')
     expect(wakeNonceOf(wakes(prompts)[0].text)).toBeDefined()
-    // the host accepted the submit, but no turn started (no prompt hook, no turn.complete): within one heartbeat it is handed again, once
-    await tick(clock, 14)   // the first heartbeat ran at the first round (minute 1); the next is due at minute 16
+    // the submit resolved and the woken turn runs for 40 minutes (no prompt hook for the plugin's own prompt, no turn.complete yet): two heartbeats pass, no second wake
+    await tick(clock, 40)
     expect(wakes(prompts)).toHaveLength(1)
-    await tick(clock, 2)
-    expect(wakes(prompts)).toHaveLength(2)
-    expect(wakes(prompts)[1].text).toContain('please review item 5139')
-    expect(wakes(prompts)[1].text).toContain('Repeat 1')
-    expect(logOf(w)).toContain('heartbeat: 1 message(s) woken earlier without a turn are handed again')
+    expect(logOf(w)).not.toContain('woken earlier without a turn are handed again')
     expect(deliveredOf(w)).toHaveLength(0)
-    // now the woken turn runs: it is delivered, recorded by id, and no heartbeat hands it again
+    // the woken turn completes: delivered, recorded by id, and no heartbeat hands it again
     await $.turn.complete({ ...done, turnId: 'hb1', answer: 'reviewed' } as any)
     expect(deliveredOf(w)).toEqual([ID1])
     await tick(clock, 35)
-    expect(wakes(prompts)).toHaveLength(2)
+    expect(wakes(prompts)).toHaveLength(1)
   })
 
-  test('HB1d each heartbeat hands an unstarted wake again (repeat 1, repeat 2), never in between', { timeoutMs: 60000 }, async ($, on) => {
+  test('HB1d restart: a wake resolved 10 minutes before the restart is not handed again before 15 minutes have passed since its resolution, then once per heartbeat', { timeoutMs: 60000 }, async ($, on) => {
     const clock = mock.clock(on, { now: now0 })
-    const { prompts } = mk(on, newSrv([row(ID1, 'nobody picks me up')]))
+    const inbox = { seat: SEAT, boundAt: iso(3_600_000), cursor: '638000000000000001|' + ID1, messages: [{ at: iso(1_500_000), from: 'Manager', text: 'nobody picks me up', id: ID1, told: true, wake: 'oldwake2', wokenAt: now0 - 10 * 60000 }] }
+    const { prompts } = mk(on, newSrv([]), [[sf('/w/b/.kinitro-ai-inbox.json', 'HB1'), JSON.stringify(inbox)]])
     await start($)
-    await tick(clock, 16)
-    expect(wakes(prompts)).toHaveLength(2)
-    await tick(clock, 14)
-    expect(wakes(prompts)).toHaveLength(2)
-    await tick(clock, 1)
-    expect(wakes(prompts)).toHaveLength(3)
-    expect(wakes(prompts)[2].text).toContain('Repeat 2')
+    await tick(clock)       // the first heartbeat: resolved 11 minutes ago
+    expect(wakes(prompts)).toHaveLength(0)
+    await tick(clock, 15)   // the next heartbeat (minute 16): 26 minutes
+    expect(wakes(prompts)).toHaveLength(1)
+    expect(wakes(prompts)[0].text).toContain('Repeat 1')
+  })
+
+  test('HB1e (0.27.18) the wake step checks the persisted delivered ids: a message in the inbox that another session of the seat delivered is not woken', async ($, on) => {
+    const clock = mock.clock(on, { now: now0 })
+    const inbox = { seat: SEAT, boundAt: iso(3_600_000), cursor: '638000000000000002|' + ID2, messages: [{ at: iso(120_000), from: 'Manager', text: 'taken by the other session', id: ID1 }, { at: iso(60_000), from: 'Manager', text: 'still open', id: ID2 }] }
+    const { w, prompts } = mk(on, newSrv([]), [[sf('/w/b/.kinitro-ai-inbox.json', 'HB1'), JSON.stringify(inbox)], [DELIVERED, JSON.stringify({ [SEAT]: [ID1] })]])
+    await start($)
+    await tick(clock)
+    expect(wakes(prompts)).toHaveLength(1)
+    expect(wakes(prompts)[0].text).toContain('still open')
+    expect(wakes(prompts)[0].text).not.toContain('taken by the other session')
+    expect(logOf(w)).toContain('inbox wake: 1 message(s) already delivered to a turn are not woken again')
   })
 
   test('HB1b the woken turn\'s own prompt (the nonce in its text) confirms the wake; the next heartbeat hands nothing again', { timeoutMs: 60000 }, async ($, on) => {
@@ -239,5 +246,7 @@ describe('message heartbeat (0.27.17)', () => {
     expect(isStaleWake(m, HEARTBEAT_MS - 1)).toBe(false)
     expect(isStaleWake({ ...m, done: true }, HEARTBEAT_MS)).toBe(false)
     expect(isStaleWake(m, HEARTBEAT_MS, 'abcd')).toBe(false)
+    expect(isStaleWake(m, HEARTBEAT_MS * 4, undefined, new Set(['abcd']))).toBe(false)   // 0.27.18: resolved in this module: its turn may be running
+    expect(isStaleWake(m, HEARTBEAT_MS, undefined, new Set(['other']))).toBe(true)
   })
 })

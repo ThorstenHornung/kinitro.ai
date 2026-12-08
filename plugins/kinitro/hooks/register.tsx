@@ -71,7 +71,7 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.17'
+const VERSION = '0.27.18'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -2339,7 +2339,7 @@ async function addDelivered($: any, ids: string[]) {
 // 0.27.9 (PO 01.12.2026, item 4.2.1-5068): only messages of OTHER seats and of people reach this session. A message written by this
 // session's own seat (the mirrored turns of another session bound to the same seat) is skipped: two sessions on one seat otherwise wake
 // each other in an endless echo. Matched by the sender's agent node id when the message carries one, else by the seat's name.
-let ownSeatSkipped = 0, answeredSkipped = 0
+let ownSeatSkipped = 0, answeredSkipped = 0, alreadyDelivered = 0
 const SENDER_ID_KEYS = ['agentNodeId', 'senderAgentNodeId', 'senderNodeId', 'fromNodeId', 'fromAgentNodeId']
 export function isOwnSeatMessage(m: any, ownIds: Array<string | undefined | null>, ownName: string | undefined | null): boolean {
   const ids = ownIds.filter((x): x is string => typeof x === 'string' && !!x).map((x) => x.toLowerCase())
@@ -2471,11 +2471,15 @@ async function fetchInbox($: any, beat = false, scanFrom?: number): Promise<bool
 // and a heartbeat hands them again until then. The context block of a typed prompt is that turn's start: its messages are delivered at once.
 // Old = stored more than BACKLOG_MS before the seat was bound (was: before the bind time itself).
 async function takeInbox($: any, holdSibling = false, wake?: { nonce: string; at: number }): Promise<{ shown: InMsg[]; total: number; repeat: number }> {
+  // 0.27.18: the persisted delivered ids are checked before a message already in the inbox is woken or told (another session of the seat, or a turn before a restart, took it)
+  const seatKey = inboxSeatKey()
+  const deliveredIds = seatKey ? await readDelivered($, seatKey) : new Set<string>()
   const r = await withInbox(async () => {
     const inbox = await readInbox($)
     const changed = syncInboxSeat(inbox)
     const sends = new Set(inbox.ownSends ?? [])
     let marked = false
+    for (const m of inbox.messages) if (!m.done && m.id && deliveredIds.has(String(m.id).toLowerCase())) { m.told = true; m.done = true; delete m.wake; delete m.wokenAt; marked = true; alreadyDelivered++ }
     for (const m of inbox.messages) if (!m.told && m.id && sends.has(m.id)) { m.told = true; m.done = true; marked = true }   // 0.27.11: a send of this session that was fetched before its receipt was noted
     const hold = holdSibling || ownSendsInFlight > 0   // 0.27.11: the cap, or an own send whose receipt is not noted yet
     const fresh = inbox.messages.filter((m) => !m.told && !(hold && m.sib))
@@ -2492,6 +2496,7 @@ async function takeInbox($: any, holdSibling = false, wake?: { nonce: string; at
     return { cur, old: fresh.length - cur.length }
   })
   if (r.old) await log($, `inbox wake: ${r.old} old message(s) skipped`)
+  if (alreadyDelivered) { await log($, `inbox wake: ${alreadyDelivered} message(s) already delivered to a turn are not woken again`); alreadyDelivered = 0 }
   if (!wake && r.cur.length) await addDelivered($, r.cur.map((m) => m.id).filter((x): x is string => !!x))
   return { shown: r.cur.slice(-WAKE_MAX), total: r.cur.length, repeat: r.cur.reduce((n, m) => Math.max(n, m.tries ?? 0), 0) }
 }
@@ -2567,9 +2572,22 @@ async function confirmWake($: any, nonce: string, how: string) {
   if (ids.length) await addDelivered($, ids)
   if (n) await log($, `inbox wake ${nonce}: turn started (${how}), ${n} message(s) delivered`)
 }
-/** Pure: is a woken message due to be handed again at `now`? Woken HEARTBEAT_MS ago or earlier, no turn started, its submit not pending. */
-export function isStaleWake(m: Pick<InMsg, 'wake' | 'wokenAt' | 'done'> & { told?: boolean }, now: number, pendingNonce?: string): boolean {
-  return !!m.told && !m.done && !!m.wake && m.wake !== pendingNonce && typeof m.wokenAt === 'number' && now - m.wokenAt >= HEARTBEAT_MS
+// 0.27.18: the submit of a wake resolved: its messages' wokenAt moves to this time (persisted, so a restarted module counts the 15 minutes from the resolution)
+async function markWakeResolved($: any, nonce: string, at: number) {
+  try {
+    await withInbox(async () => {
+      const inbox = await readInbox($)
+      let n = 0
+      for (const m of inbox.messages) if (m.wake === nonce && !m.done) { m.wokenAt = at; n++ }
+      if (n) await writeInbox($, inbox)
+    })
+  } catch { /* best effort */ }
+}
+/** Pure: is a woken message due to be handed again at `now`? Woken HEARTBEAT_MS ago or earlier, no turn started, its submit not pending.
+ *  0.27.18: never while its wake is resolved in this module (the submit settled, the woken turn may be running and its turn.complete confirms it): 0.27.17 handed
+ *  the message again during a woken turn longer than 15 minutes and started a second turn for it. `wokenAt` is the time the submit resolved (was: the wake). */
+export function isStaleWake(m: Pick<InMsg, 'wake' | 'wokenAt' | 'done'> & { told?: boolean }, now: number, pendingNonce?: string, resolved?: ReadonlySet<string>): boolean {
+  return !!m.told && !m.done && !!m.wake && m.wake !== pendingNonce && !(resolved?.has(m.wake)) && typeof m.wokenAt === 'number' && now - m.wokenAt >= HEARTBEAT_MS
 }
 // a heartbeat: every message woken HEARTBEAT_MS ago whose turn never started is pending again (one more try); none while its submit is pending
 async function requeueStale($: any, now: number): Promise<number> {
@@ -2577,7 +2595,7 @@ async function requeueStale($: any, now: number): Promise<number> {
   return withInbox(async () => {
     const inbox = await readInbox($)
     let n = 0
-    for (const m of inbox.messages) if (isStaleWake(m, now, pendingNonce)) { m.told = false; m.tries = (m.tries ?? 0) + 1; resolvedWakes.delete(m.wake!); delete m.wake; delete m.wokenAt; n++ }
+    for (const m of inbox.messages) if (isStaleWake(m, now, pendingNonce, resolvedWakes)) { m.told = false; m.tries = (m.tries ?? 0) + 1; resolvedWakes.delete(m.wake!); delete m.wake; delete m.wokenAt; n++ }
     if (n) await writeInbox($, inbox)
     return n
   })
@@ -2632,6 +2650,7 @@ async function wakeOnInbox($: any) {
     await $.prompt.submit({ text: wakeText(shown, total, repeat) + wakeTag(nonce) })
     if (cur.abandoned) return   // released after 15 minutes: its messages were told again and another wake may be under way
     resolvedWakes.add(nonce)
+    await markWakeResolved($, nonce, await nowMs($))   // 0.27.18: the 15 minutes of a later repeat (after a restart) count from here
     wakeHungAt = undefined
     if (shown.some((m) => m.sib)) sibWakeAt.push(now)
     wakesSent++
