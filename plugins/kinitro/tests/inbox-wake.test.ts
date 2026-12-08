@@ -520,7 +520,7 @@ describe('inbox wake health (item 4.2.1-5287)', () => {
   const ctxOf = (seen: string[]) => seen[seen.length - 1]!
   const mkH = (on: any, o: { surfaces?: string[] } = {}) => {
     const seen: string[] = []
-    const gate = { fail: false, hang: false, promptWindow: false, hung: false }
+    const gate = { fail: false, hang: false, promptWindow: false, hung: false, hangAppend: false, appendHung: false }
     on('session.surfaces', async () => ({ value: o.surfaces ?? [] }))
     on('session.turns', async () => ({ value: 1 }))
     on('turn.complete', async () => ({ text: '' }))
@@ -528,7 +528,10 @@ describe('inbox wake health (item 4.2.1-5287)', () => {
     const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'H5287' })
     w.verbs = {
       'mirror-messaging': (args) => {
-        if (args.action !== 'fetch') return { result: JSON.stringify({ status: 'ok', rowIds: ['r1'] }) }
+        if (args.action !== 'fetch') {
+          if (gate.hangAppend && !gate.appendHung) { gate.appendHung = true; return new Promise(() => {}) }   // 0.27.16 (F3): the first append never answers
+          return { result: JSON.stringify({ status: 'ok', rowIds: ['r1'] }) }
+        }
         if (gate.hang && !gate.hung) { gate.hung = true; return new Promise(() => {}) }
         if (gate.fail && !gate.promptWindow) return { result: '{"status":"error"}', isError: true }
         return { result: JSON.stringify({ status: 'ok', messages: [], nextCursor: 'c1' }) }
@@ -563,14 +566,47 @@ describe('inbox wake health (item 4.2.1-5287)', () => {
     expect(JSON.parse(await probe($, 'status')).inboxWake.state).toBe('ok')
   })
 
-  test('W26: a session without session.start has no wake timer: the first prompt is clean, 181 s later the marker says inbox wake stopped (no timer in this session)', async ($, on) => {
+  test('W26 (changed in 0.27.16): a session without session.start (lazy start, e.g. after a module restart) arms the wake timer: 181 s later the marker is clean and the timer fetched', async ($, on) => {
     const clock = mock.clock(on, { now: Date.now() })
-    const { seen } = mkH(on)
+    const { w, seen } = mkH(on, { surfaces: ['terminal'] })
     await typed($)
     expect(ctxOf(seen)).not.toContain('inbox wake stopped')
+    const n0 = fetches(w)
     await clock.advance(181_000)
     await typed($)
-    expect(ctxOf(seen).split('\n')[0]).toContain('inbox wake stopped (no timer in this session)')
+    expect(fetches(w)).toBeGreaterThanOrEqual(n0 + 3)   // the timer ticked on its own
+    expect(ctxOf(seen)).not.toContain('inbox wake stopped')
+    expect(JSON.parse(await probe($, 'status')).inboxWake.state).toBe('ok')
+  })
+
+  test('W32 (F2): the wake timer is armed on a lazy start and exactly once: one timer fetch per 60 s, also after a later full start', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { w } = mkH(on, { surfaces: ['terminal'] })
+    await typed($)   // no session.start: the lazy start of a restarted module
+    const n0 = fetches(w)
+    await clock.advance(61_000)
+    expect(fetches(w)).toBe(n0 + 1)
+    for (let i = 0; i < 3; i++) await clock.advance(60_000)
+    expect(fetches(w)).toBe(n0 + 4)   // one per minute, not two
+    await start($)   // a session.start arriving later re-arms: still one timer
+    const n1 = fetches(w)
+    for (let i = 0; i < 3; i++) await clock.advance(60_000)
+    expect(fetches(w) - n1).toBeLessThanOrEqual(3)
+    expect(fetches(w) - n1).toBeGreaterThanOrEqual(2)
+  })
+
+  test('W33 (F3): a mirror append that never answers is cut after 30 s: the flag is released and the next round sends the turn again', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { w, gate } = mkH(on, { surfaces: ['terminal'] })
+    gate.hangAppend = true
+    await start($)
+    const appends = () => w.sent.filter((x: any) => x.verb === 'mirror-messaging' && x.args.action === 'append').length
+    const turn = $.turn.complete({ reason: 'answer', durationMs: 1, isAborted: false, turnId: 'f3', answer: 'an answer' } as any)
+    await clock.advance(31_000)
+    await turn
+    expect(appends()).toBe(1)
+    await clock.advance(61_000)
+    expect(appends()).toBeGreaterThanOrEqual(2)   // without the deadline `flushing` stays set and nothing is sent again
   })
 
   test('W27: wakeHealthOf: 180 s ok, 181 s stopped; timer without beat within grace ok, past it stopped; no timer within grace ok, past it stopped; inactive is off', async () => {

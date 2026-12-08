@@ -57,11 +57,11 @@ const PROMPTS_FILE = `${F}-prompts.json`   // item 4075: the prompts of the runn
 const BOX_MAX = 200
 const FETCH_MS = 60000
 const STALE_MS = 180000   // 0.27.14 (item 4.2.1-5287): more than 3 minutes without a successful timer fetch = the inbox wake has stopped
-const FETCH_DEADLINE_MS = 30000   // 0.27.14: a fetch call that does not answer is cut after 30 s, so `fetching` is released
+const FETCH_DEADLINE_MS = 30000   // 0.27.14: a fetch call that does not answer is cut after 30 s, so `fetching` is released; 0.27.16: the same deadline for the mirror append of the timer round, so `flushing` is released
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.15'
+const VERSION = '0.27.16'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -249,6 +249,7 @@ let lastRebind = Number.NEGATIVE_INFINITY
 const REBIND_RETRY_MS = 5000   // 0.27.12: after a transport failure (no server answer) the re-bind may run again after this long
 export type BindProblem = { code: 'agent_not_allowed' | 'seat_unavailable' | 'transport' | 'other'; slug: string; agentId?: string }
 let bindProblem: BindProblem | undefined          // the last failed bind or re-bind, plain; cleared by a successful load and by every person action that binds
+let refusalSetting = new Map<string, string | undefined>()   // 0.27.16: the seat setting file's value when a seat was refused: only a CHANGED setting lifts the stop of a recorded seat that was refused
 let refusedSeats = new Set<string>()              // agent node ids kinitro.ai refused in this session: never re-used by a re-bind
 let recovery: { at: number; ok: boolean; renewed: number; code?: BindProblem['code'] | 'approval' } | undefined
 const seatFileToldSlugs = new Set<string>()       // the refused seat setting file is logged once per domain and session
@@ -583,7 +584,14 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
       const explicit = pick.agent ?? wish?.id
       if (held && keySlug === slug && (!explicit || explicit === keySeatId)) return d
       // 0.27.12: a seat chosen by name is opened through the default seat (applySeat moves to it on the same key); the seat setting file is not sent then
-      agent = explicit ?? (wish ? undefined : await seatAgent($))
+      // 0.27.16 (D8, R18): a session that has a recorded seat in this domain and environment re-opens exactly that seat (the host state, key included, may be gone after a
+      // module or container restart); the seat setting file and the domain's default seat decide only a session that never had a seat here. A recorded seat that kinitro.ai
+      // refused is a visible stop (the 5090 problem), never a silent fall back to the setting file or the default seat.
+      const recorded = explicit || wish ? undefined : await recordSeat($, slug)
+      const settingNow = recorded && refusedSeats.has(recorded) ? await seatAgent($) : undefined
+      const settingChanged = !!settingNow && settingNow !== recorded && settingNow !== refusalSetting.get(recorded!) && !refusedSeats.has(settingNow)   // the person fixed the setting file after the refusal (the 5090 fix text): that is a seat choice
+      if (recorded && refusedSeats.has(recorded) && !settingChanged) { agent = recorded; bindProblem = { code: 'agent_not_allowed', slug, agentId: recorded }; innerSet = true; throw new Error(`the seat this session worked as in ${slug} could not be restored; no other seat is used`) }
+      agent = explicit ?? (wish ? undefined : (settingChanged ? settingNow : recorded) ?? (await seatAgent($)))
       // R4: the pending request is reused ({request}); a new {domain} is never sent for the pending slug, and never while
       // checkApproval asks for the same request (no two open-domain calls at once)
       const held0 = await heldApproval($)
@@ -604,7 +612,7 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
         if (!(err instanceof ApprovalNeeded)) {
           bindProblem = bindProblemOf(err, slug, agent); innerSet = true
           if (bindBlocked() && agent) {
-            refusedSeats.add(agent)
+            refusedSeats.add(agent); refusalSetting.set(agent, await seatAgent($))
             const v = await read($, seatBoundA).catch(() => null)
             if (v?.id === agent) await update($, seatBoundA, () => null).catch(() => undefined)
             if (!explicit && !seatFileToldSlugs.has(slug)) { seatFileToldSlugs.add(slug); await log($, `seat setting ~/${AGENT_FILE} names an agent node that ${slug} does not accept`) }
@@ -2168,7 +2176,11 @@ async function flushOutbox($: any) {
       const ref = o.domainRef ?? domainRef
       if (!ref && (needsDomain || pendingNow)) break   // no domain yet (R5: also while an approval is pending): send after binding
       try {
-        const r = await mcp($, 'mirror-messaging', { action: 'append', platform: MIRROR_PLATFORM, sessionId: o.sessionId, turnId: o.turnId, prompt: o.prompt, ...(o.promptFrom ? { promptFrom: o.promptFrom } : {}), answer: o.answer, eventTs: o.eventTs, ...(ref ? { domainRef: ref } : {}) })
+        // 0.27.16 (F3): a deadline on the append (a timeout leaves the entry unsent; the next round sends it again and the server dedupes by turnId)
+        const call = mcp($, 'mirror-messaging', { action: 'append', platform: MIRROR_PLATFORM, sessionId: o.sessionId, turnId: o.turnId, prompt: o.prompt, ...(o.promptFrom ? { promptFrom: o.promptFrom } : {}), answer: o.answer, eventTs: o.eventTs, ...(ref ? { domainRef: ref } : {}) })
+        call.catch(() => undefined)   // an abandoned call may fail later; nobody awaits it then
+        const r: any = await withBudget($, call, FETCH_DEADLINE_MS)
+        if (r === OVER) throw new Error('mirror append timeout after 30 s')
         if (r?.status && r.status !== 'ok') throw new Error(JSON.stringify(r).slice(0, 200))
         o.sent = true; o.domainRef = ref; changed = true
         o.result = r?.alreadyPresent ? 'alreadyPresent' : `rows ${(r?.rowIds ?? []).length}`
@@ -3210,7 +3222,16 @@ async function registerWake($: any) {
 }
 
 let timersSid: string | undefined
-// the active part of a session start: state, cache, timers. full=false (the lazy start, P3) leaves the timers and the first seat read to session.start.
+// 0.27.16 (F2): the one live wake timer of this module. Every activation path arms it (a lazy start after a module restart or a reload included);
+// a full start re-arms it (the old one is cancelled first), a lazy start keeps a live one, so there is never more than one.
+let wakeTimer: { cancel(): void } | undefined
+async function armWakeTimer($: any, rearm: boolean) {
+  if (wakeTimer && !rearm) return
+  try { wakeTimer?.cancel() } catch { /* already gone */ }
+  wakeTimerAt = await nowMs($)
+  wakeTimer = $.clock.every(FETCH_MS, () => { void wakeRound($) })
+}
+// the active part of a session start: state, cache, timers. full=false (the lazy start, P3) leaves the seat read and the refresh timer to session.start; the wake timer is armed on both paths (0.27.16).
 async function activateSession($: any, full: boolean) {
   const sid = await syncSession($)
   await pathState($)   // 0.25.0 (R1): the sign-in path of this Claude session, decided once and logged
@@ -3218,10 +3239,9 @@ async function activateSession($: any, full: boolean) {
   await migrateLegacyOutbox($)
   await loadCache($, false)
   if (healthSid !== sid) { healthSid = sid; activatedAt = await nowMs($) }   // N2: /clear gives a new session id and no session.start, while the module timer keeps beating: only the grace restarts
-  if (!full) return
+  if (!full) { await armWakeTimer($, false); return }
   timersSid = sid
-  wakeTimerAt = await nowMs($)
-  $.clock.every(FETCH_MS, () => { void wakeRound($) })
+  await armWakeTimer($, true)
   try { await log($, `surfaces: ${JSON.stringify(await $.session.surfaces())}`) } catch (err: any) { await log($, `surfaces failed: ${err?.message ?? err}`) }
   refreshChoices($)
   let tries = 0
