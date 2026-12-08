@@ -1,0 +1,81 @@
+{
+ "item": "4.2.1-5333",
+ "ref": "#5333",
+ "seat": "Cloud Development C2",
+ "lease": "cl-20261208022009-e8a6",
+ "mode": "design+build",
+ "type": "bug",
+ "branch": "cloud/5333-seat-self-reconnect",
+ "base": "b383177 (origin/main at start)",
+ "design": {
+  "path": "docs/items/staged/4.2.1-5333 seat self-reconnect after restart.md",
+  "author": "Opus (ea86f2f)",
+  "amended": "DR-5333-1 (04a95b9), review fix round section 3.9 (2d6fd04)",
+  "rulings": [
+   "DR-5333-1 Q1 (b), Architect 08.12.2026 02:47Z: Production answers 410 on /mcp/device; a refused keyless open-domain names re-authorising the kinitro.ai connector, never the email-code sign-in (criterion 4 wording changed accordingly)",
+   "DR-5333-1 Q2 (b): live proof at the next natural restart of C1 or C2 after 0.27.15 is on the seats; installing 0.27.15 on the cloud seats is a separate step"
+  ]
+ },
+ "build": {
+  "summary": "Plugin 0.27.15. Root causes: (A) on the device sign-in path (cloud: CLAUDE_CODE_REMOTE) 'no session key' counted as 'not signed in' and stopped every bind path, and the first prompt asked for an email before any bind, although the adopted account connector opens a session without a key; (B) the session record held no seat; (C) without a bind the inbox fetch skipped every round. Fix: the record keeps agent, domainId and env (never a key); an adopted connector other than the email-code server opens keyless (keylessOpen); session start, first turn and next verb call open-domain(domain, seat) and keep the key; a refused keyless open marks the session and names the connector re-authorisation (hint once, problems[].fix CONNECTOR_REAUTH_FIX); an explicit refresh or set-domain gives exactly one more open; record domainId and cached seat are used only in the same env; an explicit seat wish wins over the recorded seat.",
+  "commits": [
+   "1b6c927",
+   "7089d35",
+   "04a95b9",
+   "2d6fd04"
+  ]
+ },
+ "review": {
+  "head": "2d6fd04ba62b01f703cb81544e4f08a8918a8151",
+  "by": "Opus reviewer (read-only sub-agent, not the builder)",
+  "verdict": "PASS WITH NOTES (first pass at 04a95b9: FAIL on H1 no recovery after a refusal + marker naming /kinitro sign-in, M1 env-blind record domainId/cached seat; both fixed in 2d6fd04 and re-probed R1, R1b, R2, R2c, R5, R6, R4)",
+  "notes": [
+   "N1 (Low) right after a refusal the marker/status briefing line shows the scrubbed open-domain error (server prose) until ensureBriefing sets the re-authorise text; problems[].fix is correct; suggestion: set briefingError in noteOpenRefused and lift the 160-char cut of the refresh answer",
+   "N2 (Low) after a refused refresh the model hint is not repeated (fits 'once per session')",
+   "N3 (Low) untested: kind-specific FIX.reauth strings (L5) and the saveRecordSeat other-env drop (defence in depth)",
+   "L3 (Low) a kinitro_device session with late-listed tools gets the email request one turn later",
+   "L4 (Low) leftover email-code texts on the no-tools path (register.tsx set-domain answer, fixOf('noTools'), docs/plugin-reference.md:222,239)",
+   "L6 (Low) a pre-0.27.15 plugin changing domain in the same session keeps stale agent/domainId in the record"
+  ]
+ },
+ "acceptance": {
+  "classes": [
+   "seat-restart.test.ts"
+  ],
+  "source": "Item criterion 5 regression test; design section 5. Related files kept their counts: device-signin 36, key-recovery 12, session-key 24, seat-memory 22, status-surface 16, connector-adoption 6, domain-restart 1, cloud-handover 2, lazy-start 2."
+ },
+ "tests": {
+  "runner": "claude plugin test, counted per file with the 5202 Appendix C count.sh (claude-plugin-test-report JSON); count of record = JSON files in /root/mirror/5333",
+  "runs": {
+   "whole folder base b383177": "base-all.json 355 total, 353 pass, 2 fail, 34 files",
+   "whole folder 04a95b9": "head-all.json 369/367/2, 35 files",
+   "whole folder review.head 2d6fd04": "fix-all.json 376 total, 374 pass, 2 fail, 35 files, 0 file errors",
+   "seat-restart.test.ts at 2d6fd04": "fix-seat-restart.json 21/21",
+   "seat-restart.test.ts against base": "cannot load at b383177 (keylessOpen export missing); without S5c and S8 12/12 red",
+   "seat-restart.test.ts against 04a95b9": "14/21, the 7 fix-round cases red"
+  },
+  "redsCarried": [
+   {
+    "case": "prompt-mirror.test.ts criterion 2 (2 cases: 'the text of a message in the chat inbox, arriving as a prompt...' and 'one chat message covers one prompt...')",
+    "base": "red in base-all.json",
+    "head": "red in fix-all.json",
+    "cause": "pre-existing on main (stale fixture, 5202 design 7.4); not touched by #5333 and not proving it"
+   }
+  ],
+  "redProbes": "probes.txt M1-M21 (each red on its cases), fix-probes.txt F1-F9 (F1 S4b S4c, F2 S4d, F4/F5 S7b, F6 S7c, F8 S13, F9 S12; F7 green: defence in depth)"
+ },
+ "commandSurfaceDocs": "No verb, probe action or MCP tool changed. Changed agent-visible surfaces: prompt hints (reopen, connector re-authorise), status problem and fix, record schema; documented in plugins/kinitro/skills/kinitro-attached/SKILL.md, docs/plugin-reference.md, plugins/kinitro/README.md, CHANGELOG 0.27.15. Read-back on a live seat after install: /kinitro status and the SKILL text (design section 6/7).",
+ "cost": {
+  "from": "2026-12-08T02:20:09Z",
+  "tokens": 52609418,
+  "usd": 20.05,
+  "models": "Opus 5.5 (lead, design, review), Sonnet 5.5 (build)"
+ },
+ "followUps": [
+  "Live proof (criterion 5) at the next natural restart of C1 or C2 after 0.27.15 is on the seats (DR-5333-1 Q2 b)",
+  "Install 0.27.15 on the cloud seats (separate step, not #5333)",
+  "Remove the dead email-code path (L3, L4, README:31 SSH advice, BROWSER_SIGNIN) since /mcp/device answers 410",
+  "Review notes N1 (marker text right after a refusal) and N3, L6 (Low)"
+ ],
+ "dataSteps": "none"
+}
