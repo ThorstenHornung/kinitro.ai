@@ -320,10 +320,18 @@ async function recoverySeat($: any, slug: string): Promise<string | undefined> {
   let v: { sid: string; slug: string; id: string } | null = null
   try { v = await read($, seatBoundA) } catch { /* ignore */ }
   const held = v && v.sid === (await syncSession($)) && v.slug === slug ? v.id : undefined
-  const id = held ?? (briefing && briefing.domainRef === slug ? briefing.agentNodeId : undefined) ?? (await recordSeat($, slug)) ?? ((await recordHasEnv($)) ? undefined : await cachedSeat($, slug))   // 0.27.15: after a restart the record (else, for a record without env, this session's cache) names the seat
+  const id = held ?? (briefing && briefing.domainRef === slug ? briefing.agentNodeId : undefined) ?? (await recordedSeat($, slug))?.id   // 0.27.15: after a restart the record (else, for a record without env, this session's cache) names the seat
   return id && !refusedSeats.has(id) ? id : undefined
 }
 // 0.27.15 (item 4.2.1-5333): a record written before 0.27.15 has no seat; this session's own briefing cache (its file name carries the session id) names it
+// 0.27.16 (review M2): the one rule of both paths: the record's seat, else (a record without env, written before 0.27.15) this session's own briefing cache
+async function recordedSeat($: any, slug: string): Promise<{ id: string; from: 'record' | 'cache' } | undefined> {
+  const r = await recordSeat($, slug)
+  if (r) return { id: r, from: 'record' }
+  if (await recordHasEnv($)) return undefined
+  const c = await cachedSeat($, slug)
+  return c ? { id: c, from: 'cache' } : undefined
+}
 async function cachedSeat($: any, slug: string): Promise<string | undefined> {
   try {
     const f = await atKnown($, CACHE_FILE)
@@ -587,10 +595,11 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
       // 0.27.16 (D8, R18): a session that has a recorded seat in this domain and environment re-opens exactly that seat (the host state, key included, may be gone after a
       // module or container restart); the seat setting file and the domain's default seat decide only a session that never had a seat here. A recorded seat that kinitro.ai
       // refused is a visible stop (the 5090 problem), never a silent fall back to the setting file or the default seat.
-      const recorded = explicit || wish ? undefined : await recordSeat($, slug)
+      const rec = explicit || wish ? undefined : await recordedSeat($, slug)   // review M2: the record, else (a record from before 0.27.15) this session's own briefing cache, as recoverySeat does
+      const recorded = rec?.id
       const settingNow = recorded && refusedSeats.has(recorded) ? await seatAgent($) : undefined
       const settingChanged = !!settingNow && settingNow !== recorded && settingNow !== refusalSetting.get(recorded!) && !refusedSeats.has(settingNow)   // the person fixed the setting file after the refusal (the 5090 fix text): that is a seat choice
-      if (recorded && refusedSeats.has(recorded) && !settingChanged) { agent = recorded; bindProblem = { code: 'agent_not_allowed', slug, agentId: recorded }; innerSet = true; throw new Error(`the seat this session worked as in ${slug} could not be restored; no other seat is used`) }
+      if (recorded && refusedSeats.has(recorded) && !settingChanged) { agent = recorded; bindProblem = { code: 'agent_not_allowed', slug, agentId: recorded }; innerSet = true; throw new Error(`the seat this session worked as in ${slug} (${recorded}, from ${rec!.from === 'record' ? "this session's record" : "this session's briefing cache"}) could not be restored; no other seat is used`) }
       agent = explicit ?? (wish ? undefined : (settingChanged ? settingNow : recorded) ?? (await seatAgent($)))
       // R4: the pending request is reused ({request}); a new {domain} is never sent for the pending slug, and never while
       // checkApproval asks for the same request (no two open-domain calls at once)
@@ -2427,8 +2436,29 @@ export function inboxBlock(msgs: InMsg[], total = msgs.length): string {
 // turn. Not while a wake is still queued (the next fetch takes newer messages; the queued turn's own prompt hook adds them as
 // context), never in an inert session; the mirror switch already gates the fetch. A failed submit gives the messages back.
 let wakeQueued = false, wakesSent = 0
+// 0.27.16 (review H1): the host's $.prompt.submit stays pending while the prompt waits behind a running turn. While a submit is pending nothing is submitted again and
+// its messages stay told; the call settling clears wakeQueued, a rejection un-tells. A submit still pending after 15 minutes is released: un-told, logged, shown in status.
+type WakeSubmit = { shown: InMsg[]; startedAt: number; abandoned: boolean }
+let wakeSubmit: WakeSubmit | undefined, wakeHungAt: number | undefined
+const WAKE_SUBMIT_CEILING_MS = 15 * 60000
+async function untellShown($: any, shown: InMsg[]) {
+  await withInbox(async () => {
+    const inbox = await readInbox($)
+    for (const m of inbox.messages) if (shown.some((x) => x.text === m.text && x.at === m.at)) m.told = false
+    await writeInbox($, inbox)
+  })
+}
 async function wakeOnInbox($: any) {
-  if (wakeQueued || (await inertNow($))) return
+  if (await inertNow($)) return
+  if (wakeQueued) {
+    const cur = wakeSubmit, t = await nowMs($)
+    if (cur && !cur.abandoned && t - cur.startedAt >= WAKE_SUBMIT_CEILING_MS) {
+      cur.abandoned = true; wakeSubmit = undefined; wakeQueued = false; wakeHungAt = t
+      await untellShown($, cur.shown)
+      await log($, 'wake submit hung 15 min: released, its messages are told again')
+    }
+    return
+  }
   const now = await nowMs($)
   sibWakeAt = sibWakeAt.filter((t) => now - t < SIB_WAKE_WINDOW_MS)
   const hold = sibWakeAt.length >= SIB_WAKE_MAX
@@ -2437,22 +2467,20 @@ async function wakeOnInbox($: any) {
   if (!hold) sibHeldTold = false
   if (!shown.length) return
   wakeQueued = true
+  const cur: WakeSubmit = { shown, startedAt: now, abandoned: false }
+  wakeSubmit = cur
   try {
-    // 0.27.16: the submit has the same 30 s deadline as the fetch, so a call that never answers cannot pin wakeQueued; a timeout un-tells the messages like a failure (a late success may then repeat one wake)
-    const call = Promise.resolve($.prompt.submit({ text: wakeText(shown, total) }))
-    call.catch(() => undefined)
-    if ((await withBudget($, call, FETCH_DEADLINE_MS)) === OVER) throw new Error('prompt.submit timeout after 30 s')
+    await $.prompt.submit({ text: wakeText(shown, total) })
+    if (cur.abandoned) return   // released after 15 minutes: its messages were told again and another wake may be under way
+    wakeHungAt = undefined
     if (shown.some((m) => m.sib)) sibWakeAt.push(now)
     wakesSent++
     await log($, `inbox wake: ${total} new message(s) started a turn`)
   } catch (err: any) {
-    await withInbox(async () => {
-      const inbox = await readInbox($)
-      for (const m of inbox.messages) if (shown.some((x) => x.text === m.text && x.at === m.at)) m.told = false
-      await writeInbox($, inbox)
-    })
+    if (cur.abandoned) return
+    await untellShown($, shown)
     await log($, `inbox wake failed: ${String(err?.message ?? err).slice(0, 200)}`)
-  } finally { wakeQueued = false }
+  } finally { if (!cur.abandoned) { wakeQueued = false; wakeSubmit = undefined } }
 }
 
 // ---- prompts of the running turn (item 4075) -----------------------------------
@@ -3137,6 +3165,7 @@ async function diagnose($: any): Promise<Record<string, unknown>> {
   else if (!briefing && briefingError && source && key && !bindBlocked()) add(`The seat's instructions could not be loaded (${briefingError.replace(/\s+/g, ' ').slice(0, 120)}).`, 'load')
   const wh = await wakeHealthNow($)
   if (wh.state === 'stopped') add(`The inbox wake has stopped: ${wh.text.replace(/;.*$/, '').replace(/^no fetch for/, 'no message fetch for')}, so a message to your seat does not start a turn.`, 'wake')
+  if (wakeHungAt !== undefined) add('The last inbox wake submit hung for 15 minutes and was released; its messages were told again.', 'wake')   // 0.27.16 (H1)
   if (mirror && lastMirrorError) add(`Your chat does not reach the kinitro.ai chat (${lastMirrorError.slice(0, 120)}).`, 'mirror')
   if (copies.length) problems.push({ problem: `Another kinitro.ai plugin is active in this session (${copies.join(', ')})${dupState?.higher ? '; it is newer, so this copy stays silent' : ''}.`, fix: `Remove it: ${removeSteps(sf.kind)}.` })
   return {
@@ -3228,11 +3257,11 @@ let timersSid: string | undefined
 // 0.27.16 (F2): the one live wake timer of this module. Every activation path arms it (a lazy start after a module restart or a reload included);
 // a full start re-arms it (the old one is cancelled first), a lazy start keeps a live one, so there is never more than one.
 let wakeTimer: { cancel(): void } | undefined
-async function armWakeTimer($: any, rearm: boolean) {
+export async function armWakeTimer($: any, rearm: boolean) {
   if (wakeTimer && !rearm) return
   try { wakeTimer?.cancel() } catch { /* already gone */ }
+  wakeTimer = $.clock.every(FETCH_MS, () => { void wakeRound($) })   // 0.27.16 (review M1): the handle is held before any await, so overlapping calls cannot create a second timer
   wakeTimerAt = await nowMs($)
-  wakeTimer = $.clock.every(FETCH_MS, () => { void wakeRound($) })
 }
 // the active part of a session start: state, cache, timers. full=false (the lazy start, P3) leaves the seat read and the refresh timer to session.start; the wake timer is armed on both paths (0.27.16).
 async function activateSession($: any, full: boolean) {
