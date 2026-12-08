@@ -1,7 +1,7 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { makeWorld, probe, sf } from './world'
-import { wakeText, isOwnSeatMessage, classifyInboxMessage, receiptMessageId, wakeHealthOf } from '../hooks/register'
+import { wakeText, isOwnSeatMessage, classifyInboxMessage, receiptMessageId, wakeHealthOf, armWakeTimer } from '../hooks/register'
 
 // Item 4.2.1-4945 (PO 26.11.2026): a message that arrives in the agent's kinitro.ai chat while the Claude Code session is idle starts
 // a turn of its own: after the background inbox fetch, the plugin submits one prompt with every new message. Not while a turn runs,
@@ -11,7 +11,8 @@ const MSG = { at: new Date().toISOString(), from: 'Manager', text: 'please look 
 const mk = (on: any, inbox: Array<Record<string, unknown>>, always = false) => {
   const prompts: any[] = []
   on('turn.complete', async () => ({ text: '' }))
-  on('prompt.submit', async (_$: any, e: any) => { prompts.push(e); return { text: e.text } })
+  const sub: { mode: 'ok' | 'pending' | 'reject'; calls: number; release?: () => void } = { mode: 'ok', calls: 0 }   // 0.27.16: how the host answers the wake submit
+  on('prompt.submit', async (_$: any, e: any) => { if (e.origin?.kind === 'plugin') { sub.calls++; if (sub.mode === 'pending') await new Promise<void>((r) => { sub.release = r }); else if (sub.mode === 'reject') { sub.mode = 'ok'; throw new Error('host refused the prompt') } } prompts.push(e); return { text: e.text } })
   const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9' })
   const gate = { open: true, served: false }   // open=false holds the messages back until the test opens it
   w.verbs = {
@@ -22,7 +23,7 @@ const mk = (on: any, inbox: Array<Record<string, unknown>>, always = false) => {
       return { result: JSON.stringify({ status: 'ok', messages, nextCursor: 'c1' }) }
     },
   }
-  return { w, prompts, gate }
+  return { w, prompts, gate, sub }
 }
 const start = async ($: any) => {
   await $.session.start({ isInteractive: true, surface: 'terminal', cwd: '/w/b' }).catch(() => undefined)
@@ -44,6 +45,54 @@ describe('inbox wake (item 4.2.1-4945)', () => {
     await $.turn.complete({ ...done, turnId: 'w1', answer: 'looked' } as any)
     await clock.advance(61_000)
     expect(wakes(prompts)).toHaveLength(1)   // given once: no second wake for the same messages
+  })
+
+  test('W34 (H1 a): a wake submit that stays pending behind a running turn is never submitted again; it resolves without a duplicate wake', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { prompts, sub } = mk(on, [MSG])
+    sub.mode = 'pending'
+    await start($)
+    await clock.advance(61_000)
+    expect(sub.calls).toBe(1)
+    for (let i = 0; i < 5; i++) await clock.advance(60_000)   // 5 more simulated minutes pending
+    expect(sub.calls).toBe(1)
+    sub.mode = 'ok'; sub.release!()
+    await clock.advance(61_000)
+    await clock.advance(61_000)
+    expect(sub.calls).toBe(1)
+    expect(wakes(prompts)).toHaveLength(1)
+  })
+
+  test('W35 (H1 b): a rejected wake submit un-tells the messages and the next tick wakes once', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { prompts, sub } = mk(on, [MSG])
+    sub.mode = 'reject'
+    await start($)
+    await clock.advance(61_000)
+    expect(sub.calls).toBe(1)
+    expect(wakes(prompts)).toHaveLength(0)
+    await clock.advance(61_000)
+    expect(sub.calls).toBe(2)
+    expect(wakes(prompts)).toHaveLength(1)
+    await clock.advance(61_000)
+    expect(sub.calls).toBe(2)
+  })
+
+  test('W36 (H1 c): a submit pending past 15 minutes is released, its messages are told again, the log and status say so', { timeoutMs: 30000 }, async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { w, prompts, sub } = mk(on, [MSG])
+    sub.mode = 'pending'
+    await start($)
+    await clock.advance(61_000)
+    for (let i = 0; i < 13; i++) await clock.advance(60_000)
+    expect(sub.calls).toBe(1)   // not yet 15 minutes
+    const logOf = () => String(w.files.get('/w/b/kinitro-ai.S9.log'))
+    for (let i = 0; i < 4 && !logOf().includes('wake submit hung'); i++) await clock.advance(60_000)   // past the ceiling: released at once, no new submit in that tick
+    sub.mode = 'ok'
+    expect(logOf()).toContain('wake submit hung 15 min')
+    expect(JSON.stringify(JSON.parse(await probe($, 'status')).problems)).toContain('hung for 15 minutes')
+    await clock.advance(61_000)
+    expect(wakes(prompts)).toHaveLength(1)   // the next tick wakes again
   })
 
   test('W2: a message that arrives during a running turn is queued at once as its own prompt (0.27.2), given once', async ($, on) => {
@@ -520,7 +569,7 @@ describe('inbox wake health (item 4.2.1-5287)', () => {
   const ctxOf = (seen: string[]) => seen[seen.length - 1]!
   const mkH = (on: any, o: { surfaces?: string[] } = {}) => {
     const seen: string[] = []
-    const gate = { fail: false, hang: false, promptWindow: false, hung: false }
+    const gate = { fail: false, hang: false, promptWindow: false, hung: false, hangAppend: false, appendHung: false }
     on('session.surfaces', async () => ({ value: o.surfaces ?? [] }))
     on('session.turns', async () => ({ value: 1 }))
     on('turn.complete', async () => ({ text: '' }))
@@ -528,7 +577,10 @@ describe('inbox wake health (item 4.2.1-5287)', () => {
     const w = makeWorld(on, { files: new Map([['/w/b/.kinitro-ai-domain', 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'H5287' })
     w.verbs = {
       'mirror-messaging': (args) => {
-        if (args.action !== 'fetch') return { result: JSON.stringify({ status: 'ok', rowIds: ['r1'] }) }
+        if (args.action !== 'fetch') {
+          if (gate.hangAppend && !gate.appendHung) { gate.appendHung = true; return new Promise(() => {}) }   // 0.27.16 (F3): the first append never answers
+          return { result: JSON.stringify({ status: 'ok', rowIds: ['r1'] }) }
+        }
         if (gate.hang && !gate.hung) { gate.hung = true; return new Promise(() => {}) }
         if (gate.fail && !gate.promptWindow) return { result: '{"status":"error"}', isError: true }
         return { result: JSON.stringify({ status: 'ok', messages: [], nextCursor: 'c1' }) }
@@ -563,14 +615,56 @@ describe('inbox wake health (item 4.2.1-5287)', () => {
     expect(JSON.parse(await probe($, 'status')).inboxWake.state).toBe('ok')
   })
 
-  test('W26: a session without session.start has no wake timer: the first prompt is clean, 181 s later the marker says inbox wake stopped (no timer in this session)', async ($, on) => {
+  test('W26 (changed in 0.27.16): a session without session.start (lazy start, e.g. after a module restart) arms the wake timer: 181 s later the marker is clean and the timer fetched', async ($, on) => {
     const clock = mock.clock(on, { now: Date.now() })
-    const { seen } = mkH(on)
+    const { w, seen } = mkH(on, { surfaces: ['terminal'] })
     await typed($)
     expect(ctxOf(seen)).not.toContain('inbox wake stopped')
+    const n0 = fetches(w)
     await clock.advance(181_000)
     await typed($)
-    expect(ctxOf(seen).split('\n')[0]).toContain('inbox wake stopped (no timer in this session)')
+    expect(fetches(w)).toBeGreaterThanOrEqual(n0 + 3)   // the timer ticked on its own
+    expect(ctxOf(seen)).not.toContain('inbox wake stopped')
+    expect(JSON.parse(await probe($, 'status')).inboxWake.state).toBe('ok')
+  })
+
+  test('W32 (F2): the wake timer is armed on a lazy start and exactly once: one timer fetch per 60 s, also after a later full start', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { w } = mkH(on, { surfaces: ['terminal'] })
+    await typed($)   // no session.start: the lazy start of a restarted module
+    const n0 = fetches(w)
+    await clock.advance(61_000)
+    expect(fetches(w)).toBe(n0 + 1)
+    for (let i = 0; i < 3; i++) await clock.advance(60_000)
+    expect(fetches(w)).toBe(n0 + 4)   // one per minute, not two
+    await start($)   // a session.start arriving later re-arms: still one timer
+    const n1 = fetches(w)
+    for (let i = 0; i < 3; i++) await clock.advance(60_000)
+    expect(fetches(w) - n1).toBeLessThanOrEqual(3)
+    expect(fetches(w) - n1).toBeGreaterThanOrEqual(2)
+  })
+
+  test('W37 (M1): two overlapping arm calls give one timer', async () => {
+    let n = 0
+    const fake: any = { clock: { every: () => { n++; return { cancel() {} } }, now: async () => Date.now() } }
+    await Promise.all([armWakeTimer(fake, false), armWakeTimer(fake, false)])
+    expect(n).toBe(1)
+    await armWakeTimer(fake, true)   // a full start re-arms: the old one is cancelled, one new one
+    expect(n).toBe(2)
+  })
+
+  test('W33 (F3): a mirror append that never answers is cut after 30 s: the flag is released and the next round sends the turn again', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const { w, gate } = mkH(on, { surfaces: ['terminal'] })
+    gate.hangAppend = true
+    await start($)
+    const appends = () => w.sent.filter((x: any) => x.verb === 'mirror-messaging' && x.args.action === 'append').length
+    const turn = $.turn.complete({ reason: 'answer', durationMs: 1, isAborted: false, turnId: 'f3', answer: 'an answer' } as any)
+    await clock.advance(31_000)
+    await turn
+    expect(appends()).toBe(1)
+    await clock.advance(61_000)
+    expect(appends()).toBeGreaterThanOrEqual(2)   // without the deadline `flushing` stays set and nothing is sent again
   })
 
   test('W27: wakeHealthOf: 180 s ok, 181 s stopped; timer without beat within grace ok, past it stopped; no timer within grace ok, past it stopped; inactive is off', async () => {

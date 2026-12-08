@@ -327,3 +327,57 @@ describe('seat self-reconnect after a restart (item 4.2.1-5333)', () => {
     for (const p of ['mcp__kinitro_device__', 'mcp__kinitro_ai_device__', 'mcp__kinitro_ai_device_test__']) expect(keylessOpen(p)).toBe(false)
   })
 })
+
+// 0.27.16 (D8, R18; PO 08.12.2026): after a module or container restart the plugin binds exactly the seat the session record names, on every sign-in path (here the plain
+// one: own server tools, no CLAUDE_CODE_REMOTE); a recorded seat that cannot be restored is a visible stop, never a silent bind to the setting file's or the default seat.
+describe('the recorded seat is restored after a restart, on every path (0.27.16)', () => {
+  const mkPlain = (on: any, s: Srv, rec: string, extra: [string, string][] = []) => {
+    const ctx: string[] = []
+    on('prompt.submit', async (_$: any, e: any) => { ctx.push((e.context ?? []).join(SEP)); return { text: e.text } })
+    on('turn.complete', async () => ({ text: '' }))
+    const files: [string, string][] = [[REC, rec], ['/w/b/.kinitro-ai-domain', 'methos\n'], ['/u/.kinitro-ai/agent', OTHER], ...extra]   // the seat setting file names another seat
+    const w = makeWorld(on, { files: new Map(files), cwd: '/w/b', root: '/w/b', sid: SID, verbs: server(s) as any })
+    return Object.assign(w, { ctx })
+  }
+  const startT = ($: any) => $.session.start({ isInteractive: true, surface: 'terminal', cwd: '/w/b' } as any).catch(() => undefined)
+  const fetches = (w: any) => w.sent.filter((x: any) => x.verb === 'mirror-messaging' && x.args.action === 'fetch').length
+
+  test('R18-1: a restart with the recorded seat C1 and a setting file naming another seat binds C1', async ($, on) => {
+    const s = newSrv()
+    mock.clock(on, { now: Date.now() })
+    mkPlain(on, s, record())
+    await startT($)
+    await probe($, 'reload')
+    expect(s.opened.length).toBeGreaterThanOrEqual(1)
+    expect(s.opened.every((o) => o.agent === SEAT)).toBe(true)   // never OTHER, never the default seat
+    const st = await statusOf($)
+    expect([st.keyHeld, st.seat]).toEqual([true, 'Cloud Development C1'])
+  })
+
+  test('R18-3 (M2): a record written before 0.27.15 (no seat) takes the seat from the briefing cache of this session on the plain path too, before the setting file', async ($, on) => {
+    const s = newSrv()
+    mock.clock(on, { now: Date.now() })
+    mkPlain(on, s, record({ agent: undefined, domainId: undefined, env: undefined }), [[CACHE, JSON.stringify({ raw: '## Persona\nP', code: 'x', loadedAt: '2026-12-07T00:00:00Z', domainRef: 'methos', agentNodeId: SEAT, domainId: 'dom-methos' })]])
+    await startT($)
+    await probe($, 'reload')
+    expect(s.opened.length).toBeGreaterThanOrEqual(1)
+    expect(s.opened.every((o) => o.agent === SEAT)).toBe(true)
+  })
+
+  test('R18-2: the recorded seat is gone: one refused open, a visible problem, no other seat is bound, nothing is fetched', async ($, on) => {
+    const s = newSrv()
+    const w = mkPlain(on, s, record({ agent: RETIRED }))
+    const clock = mock.clock(on, { now: Date.now() })
+    await startT($)
+    await probe($, 'reload')
+    await probe($, 'reload')
+    await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as any)
+    await clock.advance(121_000)
+    expect(s.opened).toEqual([{ domain: 'dom-methos', agent: RETIRED, keyed: false }])   // the setting file's seat and the default seat are never tried
+    expect(s.minted).toEqual([])
+    const st = await statusOf($)
+    expect(st.keyHeld).toBe(false)
+    expect(JSON.stringify(st.problems)).toContain('could not start as its seat')
+    expect(fetches(w)).toBe(0)
+  })
+})

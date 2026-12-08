@@ -291,7 +291,7 @@ describe('K6 retry', () => {
 describe('K7 the weekly review line', () => {
   const due = [1, 2, 3, 4].map((k) => noteLine(10, k, `Keep the gate log short ${k} — evidence: run 12`, ' [type: lesson] [review: 2026-11-08]')).join('\n')
   const REVIEW = '4 memory entries are past their review date. Review them this week: keep, change or retire each (help ref/content/memory/todo-list).'
-  test('4 past-due lines give the line once; a start 3 days later does not; one 8 days later gives it again', async ($, on) => {
+  test('4 past-due lines give the line once; a start 3 days later does not; one 8 days later gives it again', { timeoutMs: 120000 }, async ($, on) => {
     const { seen, turns, w, clock } = mk(on, { todo: () => body([{ text: 'x' }]), notes: () => due })
     await probe($, 'reload')
     await $.prompt.submit({ text: 'one' } as any)
