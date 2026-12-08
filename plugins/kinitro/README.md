@@ -56,5 +56,6 @@ Everywhere you can also pick "kinitro" from the "/" menu and add the words after
 Say "kinitro status" (in the Claude Code terminal also `/kinitro status`). It names the surface, the connection, whether you are signed in, the domain and seat, the mirror and any problems, each with the step that fixes it. Typical cases: no kinitro tools in the chat (connect the connector, then start a new chat), an older plugin copy still installed (remove it), or a newer plugin available (`update`).
 
 - The marker line ends with `inbox wake stopped (...)` (0.27.14), or `/kinitro status` says `inbox wake: STOPPED`: messages to your seat no longer start a turn. Run `/reload-plugins`; if it stays, restart the session with `claude --resume`. A marker line that was there and is gone means the hooks module itself stopped: same fix.
+- A cloud seat answers `session_key_required` after its container restarted, or asks for your email: from 0.27.15 the plugin reopens the seat itself with `open-domain`, and `/kinitro status` shows `signed in: yes` again within the first turn. If status says "This session holds no session key yet", run `/kinitro refresh`; only if kinitro.ai refuses that call, re-authorise the kinitro.ai connector (claude.ai: Settings > Connectors > kinitro_ai > Connect; Claude Code: `/mcp`, choose kinitro_ai, Authenticate).
 
 Support: support@kinitro.ai
