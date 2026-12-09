@@ -71,7 +71,7 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.20'
+const VERSION = '0.27.21'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -272,6 +272,13 @@ let bindToldKey = ''                              // the seat problem told once 
 let openRefusedSid: string | undefined            // 0.27.15 (item 4.2.1-5333): this session's tool source refused open-domain without a key: no automatic open until the person acts (refresh, reload, set-domain clear it: one more keyless open); the connector needs re-authorising
 let reopenToldSid: string | undefined             // 0.27.15: the reopen hint was given once in this session
 let reauthToldSid: string | undefined             // 0.27.15 (DR-5333-1): the connector re-authorisation hint was given once in this session
+let logonToldSid: string | undefined              // 0.27.21 (item 4.2.1-5317, B): the log-on line was given once while the connector had no usable tool
+let chooseSeen: { sid: string; request: string; expiresAt: string } | undefined   // 0.27.21 (E): the choice link the agent's open-domain gave: the wake round looks for the decision until it expires
+let pollingChoice = false
+let chosenWake: string | undefined   // 0.27.21 (E): the one prompt wakeOnInbox submits after the plugin's own poll bound the session
+let chosenWakeTries = 0
+let choiceHolds = 0                  // 0.27.21: the agent's own open-domain {request} calls under the hold: the plugin does not poll or wake while one is in flight
+let followP: Promise<void> | undefined
 let bindLock: Promise<unknown> = Promise.resolve()
 // 0.26.0 (item 4.2.1-4672, seat choice): the seat (agent node) this session works as. seatName is display only; keySeatId is the agent node id the key's
 // session works as, as far as this module knows (from the open-domain answer). The plugin keeps NO mirror target: the server decides where the chat goes.
@@ -299,6 +306,7 @@ function resetSessionKeyState() {
   ignoredCacheSeat = ''; seatAskedSid = undefined; legacyCacheSid = ''; legacyOutboxSid = ''
   seatMirrorOff = false; seatMirrorFrom = ''
   bindProblem = undefined; refusedSeats = new Set(); recovery = undefined; bindToldKey = ''; seatFileToldSlugs.clear(); openRefusedSid = undefined; reopenToldSid = undefined; reauthToldSid = undefined
+  logonToldSid = undefined; chooseSeen = undefined; chosenWake = undefined; chosenWakeTries = 0
 }
 async function syncSession($: any): Promise<string> {
   let sid = ''
@@ -851,6 +859,44 @@ export function reopenAskText(prefix: string, domain?: string, agent?: string): 
 const CONNECTOR_REAUTH_ASK = `kinitro.ai refused open-domain without a session key: the kinitro.ai connector of this session is not authorised. Tell the user once, in this sentence: "Re-authorise the kinitro.ai connector (claude.ai: Settings > Connectors > kinitro_ai > Connect; Claude Code: /mcp, choose kinitro_ai, Authenticate), then tell me." Do not ask for an email address, a password or a code.`
 const CONNECTOR_REAUTH_BASE = 'Re-authorise the kinitro.ai connector: claude.ai Settings > Connectors > kinitro_ai > Connect (Claude Code: /mcp, choose kinitro_ai, Authenticate)'
 const CONNECTOR_REAUTH_FIX = `${CONNECTOR_REAUTH_BASE}, then run /${VARIANT.command} refresh.`
+// 0.27.21 (item 4.2.1-5317, B): the kinitro.ai connector has no usable tool in a cloud session: one plain log-on line, no email, no password, no code
+const CONNECTOR_LOGON_LINE = 'Connect kinitro.ai first: claude.ai, Settings > Connectors > kinitro_ai > Connect (Claude Code: /mcp, choose kinitro_ai, Authenticate), then send me any message.'
+const CONNECTOR_LOGON_ASK = `kinitro.ai is not connected in this session: the kinitro.ai connector has no usable tools yet (it is not signed in, or not added). Tell the user once, in this one line: "${CONNECTOR_LOGON_LINE}" Do not ask for a password or a code, and do not call a kinitro.ai tool before it is connected.`
+const NOT_CONNECTED_REASON = 'the kinitro.ai connector is not connected'   // the marker and the status; the log-on line is CONNECTOR_LOGON_LINE
+const CHOOSE_LINK_TEXT = 'Choose your kinitro.ai domain and seat'
+const CHOICE_HOLD_MS = 45_000   // 0.27.21 (E): the whole call of the agent's open-domain {request} stays within this long, counted from the START of the call
+const CHOICE_LOOK_MS = 1000
+const CHOICE_FAST_MS = 5000     // a pending that comes back sooner than this was cut by the transport (the server waits 25 s); only that is asked again
+const CHOICE_SERVER_WAIT_MS = 25_000   // the server's own wait per request call (ConnectorTools WaitLimit): a new ask starts only while one more full wait still fits in the hold
+const BIND_MORE_MS = 12_000     // 0.27.21 (F): set-domain on a keyless path waits this much longer after TOOL_BUDGET_MS before it answers "still binding"
+/** 0.27.21 (C, D, E): the one block of a keyless session (an authorised connector, no key, no domain): name a domain, or give one titled link, and wait for the choice without a question in the chat. */
+export function connectAsk(prefix: string, approved: Array<{ name: string; slug: string }>): string {
+  return [
+    'kinitro.ai: this session is connected but works in no domain yet. Do this now, before any other work. Never ask the user for a password or a code.',
+    `1. If the user's message or the session prompt names a domain (a name, a path or an id) and a seat, call \`${PROBE_TOOL}\` with {"action": "set-domain", "domain": "<that domain: a slug from the list below, or its id>", "seat": "<that seat: its name or id>"}; with only a domain, leave "seat" out. It opens the session, binds the seat and loads the briefing in one step. The domains you may use: ${approved.map((d) => `${d.name} = ${d.slug}`).join('; ') || 'none listed'}.`,
+    `2. If nothing is named, call \`${prefix}open-domain\` with no arguments. Its answer carries chooseLink (a titled link), a request and sayToUser. Show the user exactly ONE link, on a line of its own, copied as it is from chooseLink, and one sentence: choose the domain and the seat on that page, the link works for the time sayToUser names. Only if this surface cannot show clickable links, put chooseUrl on the line below it. Do not ask the user to confirm in the chat.`,
+    `3. Then call \`${prefix}open-domain\` with {"request": "<request>"}. The call waits for the choice; while it answers pending, call it again with the same request. When it answers approved or moved, the plugin binds the session at once: do not call set-domain.`,
+    `4. When the session is bound, call \`${prefix}get-briefing\` with {"moment": "start"} once, keep its instructions, and tell the user in one line: the domain, the seat and that the session has started.`,
+  ].join('\n')
+}
+/** 0.27.21 (E): a choice link is already open: do not open a second one; the plugin binds when the user has chosen. */
+export function connectWaitAsk(prefix: string, request: string, minutes: number): string {
+  return `kinitro.ai: the user has a link to choose the domain and the seat; it works for ${minutes} more minute${minutes === 1 ? '' : 's'}. The plugin binds this session as soon as the user has chosen. Do not open a second link and do not ask the user to confirm in the chat. To wait for the choice call \`${prefix}open-domain\` with {"request": "${request}"}; while it answers pending, call it again.`
+}
+/** 0.27.21 (E, line 1 of the review): the one prompt the plugin submits when ITS poll bound the session by the user's choice and the agent's own request call did not. */
+export function chosenWakeText(prefix: string, domain: string, seat: string): string {
+  return `kinitro.ai: the user chose ${domain}${seat && seat !== domain ? ` · ${seat}` : ''}; this session is bound. Call \`${prefix}get-briefing\` with {"moment": "start"} once and tell the user in one line: the domain, the seat and that the session has started.`
+}
+/** 0.27.21 (D): the answer of an open-domain without a domain, with the titled link the person gets and the time it works. */
+export function chooseAnswerFor(text: string, now: number): string | undefined {
+  try {
+    const a = JSON.parse(text)
+    if (a?.status !== 'choose' || typeof a.chooseUrl !== 'string' || !a.chooseUrl) return undefined
+    const exp = Date.parse(String(a.expiresAt ?? ''))
+    const minutes = Number.isNaN(exp) ? undefined : Math.max(1, Math.round((exp - now) / 60000))
+    return JSON.stringify({ ...a, chooseLinkText: CHOOSE_LINK_TEXT, chooseLink: `**[${CHOOSE_LINK_TEXT}](${a.chooseUrl})**`, sayToUser: `Choose your domain and seat on that page${minutes ? `; the link works for ${minutes} more minute${minutes === 1 ? '' : 's'}` : ''}.` })
+  } catch { return undefined }
+}
 const CODE_TYPED = 'The user typed what looks like the sign-in code here. Tell them to type it only on the kinitro.ai page; do not repeat it.'
 const MODEL_SIGN_IN = `The ${VARIANT.name} plugin signs in itself: call ${PROBE_TOOL} with {"action": "sign-in"}.`
 
@@ -1446,6 +1492,7 @@ const TEST_PREFIX = `mcp__${DEVICE_TEST_SERVER}__`
 const USER_PREFIX = `mcp__${SERVER}__`
 const CONNECTOR_PREFIX = 'mcp__claude_ai_Kinitro__'
 const SEAT_VERB = 'current-seat'
+const AUTH_ONLY_RX = /^(?:authenticate|complete_authentication)$/   // 0.27.21 (item 4.2.1-5317): the only tools an unauthorised connector lists
 const SOURCE_LABEL: Record<KinitroSource, string> = { bundled: 'bundled plugin server', user: 'user server', connector: 'claude.ai connector', other: 'other server', 'connector-adopted': 'account connector (adopted)' }
 export const AUTH_HINT = `Type /${VARIANT.command} domain to sign in`
 // 0.25.6: what the probe says when no kinitro.ai tool is usable. It says what is missing and the probe's own step, never "type /kinitro" (the answer is read inside that command: a loop)
@@ -1505,7 +1552,9 @@ export function resolveKinitroTools(names: string[], path: SignInPath = 'oauth',
   if (bundled) return { prefix: bundled.slice(0, -SEAT_VERB.length), source: 'bundled' }
   if (adopt) {
     const p = kinitroPrefixesOf(names)
-    const list = env === 'TEST' ? p.connectorTest : p.connectorProd
+    // 0.27.21 (item 4.2.1-5317, A): a connector that lists only its authentication verbs is not authorised: it is not the plugin's connection yet
+    const usable = (x: string) => names.some((n) => n.startsWith(x) && !AUTH_ONLY_RX.test(n.slice(x.length)))
+    const list = (env === 'TEST' ? p.connectorTest : p.connectorProd).filter(usable)
     const first = (path === 'device' && env === 'PROD' ? list.find((x) => x.toLowerCase() === DEVICE_PREFIX) : undefined) ?? list[0]   // 0.26.1: the device path takes the user-added kinitro_device first
     if (first) return { prefix: first, source: 'connector-adopted' }
   }
@@ -1760,7 +1809,7 @@ function confirmation(slug: string, bound: { text: string; approval?: Approval; 
   const ok = domainRef === slug && !!briefing
   return ok
     ? { bound: true, domain: briefing?.domainName ?? slug, agent: briefing?.agentName ?? null, seat: seatName ?? briefing?.agentName ?? null, domainView: message.split('domain view: ')[1] ?? null, ...(seatProblem ? { seatProblem, seats: seatChoices } : {}), sayToUser: `This session now works for ${briefing?.domainName ?? slug}${briefing?.agentName && briefing.agentName !== briefing.domainName ? ` with the agent ${briefing.agentName}` : ''}.${seatProblem ? ' ' + seatProblem : ''}` }
-    : { bound: false, reason: message, ...(toolSource ? {} : { sayToUser: coworkSync() ? COWORK_CONNECT : envSync() === 'TEST' ? TEST_ADD : `You are not signed in to kinitro.ai yet; I start the email-code sign-in now.` }) }
+    : { bound: false, reason: message, ...(toolSource ? {} : { sayToUser: coworkSync() ? COWORK_CONNECT : envSync() === 'TEST' ? TEST_ADD : pathMirror?.path === 'connector' ? CONNECTOR_LOGON_LINE : `You are not signed in to kinitro.ai yet; I start the email-code sign-in now.` }) }
 }
 
 // a choice: the session record, the host, and the folder default of the session's home folder (for the next new session)
@@ -1988,11 +2037,16 @@ async function rollBack($: any, prev: { briefing?: Briefing; domainRef?: string;
   return seatName ?? prev.briefing.agentName
 }
 
+/** 0.27.21 (item 4.2.1-5317, B): why a keyless path is not bound: on the cloud path the connector is not connected (never "not signed in", never an email). */
+async function notSignedInText($: any): Promise<string> {
+  const path = await pathNow($)
+  return path === 'connector' ? NOT_CONNECTED_REASON : `not signed in (${hintFor(path)})`
+}
 async function loadBriefing($: any) {
   lastLoadTry = Date.now()
   await noteCwd($)
   // 0.25.0: on the device path nothing is read before the sign-in is approved (a pending key answers sign_in_pending)
-  if (await signInWaiting($)) { briefingError = (await heldSignIn($)) ? 'waiting for the kinitro.ai sign-in approval' : (await reauthNeeded($)) ? `kinitro.ai refused open-domain without a session key: ${REOPEN_REAUTH}, then run /${VARIANT.command} refresh` : `not signed in (${hintFor(await pathNow($))})`; return }   // review H1: a refused connector is re-authorised, not signed in by email code
+  if (await signInWaiting($)) { briefingError = (await heldSignIn($)) ? 'waiting for the kinitro.ai sign-in approval' : (await reauthNeeded($)) ? `kinitro.ai refused open-domain without a session key: ${REOPEN_REAUTH}, then run /${VARIANT.command} refresh` : await notSignedInText($); return }   // review H1: a refused connector is re-authorised, not signed in by email code
   try {
     // 0.27.19 (item 4.2.1-5414): bound by seat key: no current-seat, list-domains or open-domain (connector verbs an agent session does not
     // answer); get-briefing with the key names the domain and the seat, and its answer is the briefing too.
@@ -2128,6 +2182,45 @@ async function clearStaleNote($: any) {
   try { const n = await read($, bandNoteA); if (n && STALE_NOTE_RX.test(n)) await update($, bandNoteA, () => null) } catch { /* ignore */ }
 }
 
+/** 0.24.0, 0.27.21 (item 4.2.1-5317, F): the agent called open-domain itself and the plugin holds the key: bind to the session's working domain now (briefing, seat,
+ *  record, marker), not at the next prompt. Single-flight; a failed load keeps what was bound before. */
+async function followNow($: any): Promise<void> {
+  if (followP) return followP
+  if (!reloadDue) return
+  followP = (async () => {
+    try {
+      reloadDue = false
+      const was = domainRef, kept = briefing
+      await loadBriefing($)
+      if (!briefing) briefing = kept
+      else if (domainRef !== was) await update($, startPackA, () => true)
+    } finally { followP = undefined }
+  })()
+  return followP
+}
+/** 0.27.21 (E): the choice link of the agent's open-domain: look for the decision from the wake round, single-flight, without a prompt. An approved or moved answer
+ *  gives the plugin the key (mcpOnce) and binds the session; denied or expired, or a held key, ends it. */
+async function pollChoice($: any) {
+  const c = chooseSeen
+  if (!c || pollingChoice || choiceHolds > 0) return   // the agent's own request call is waiting for the same choice: it gets the answer, the plugin does not ask beside it
+  if (c.sid !== (await syncSession($)) || Date.parse(c.expiresAt) <= (await nowMs($)) || (await heldKey($))) { chooseSeen = undefined; return }
+  pollingChoice = true
+  ownRequests.add(c.request)
+  try {
+    const r: any = await withBudget($, mcp($, 'open-domain', { request: c.request }), FETCH_DEADLINE_MS)
+    const st = r === OVER ? 'pending' : String(r?.status ?? '')
+    if (st === 'approved' || st === 'moved') {
+      chooseSeen = undefined
+      await log($, 'the choice link was used: binding the session')
+      if (await heldKey($)) {
+        followSeat = true; reloadDue = true; await followNow($)
+        // the agent's own call did not get this answer (it would hold the key and this poll would not have run): ONE prompt through the wake path tells it to carry on
+        if (briefing) { chosenWake = chosenWakeText(await kinitroPrefix($), briefing.domainName ?? domainRef ?? '', seatName ?? briefing.agentName ?? ''); chosenWakeTries = 0 }
+      }
+    } else if (st === 'denied' || st === 'expired') { chooseSeen = undefined; await log($, `the choice link: ${st}`) }
+  } catch (err: any) { await log($, `choice poll failed: ${String(err?.message ?? err).slice(0, 160)}`) }
+  finally { ownRequests.delete(c.request); pollingChoice = false }
+}
 // the connector may not be up yet at session start: retry lazily; never while an approval is pending (0.24.1: the next
 // prompt and the person's confirmation look again)
 async function ensureBriefing($: any) {
@@ -2289,6 +2382,11 @@ async function refreshTick($: any) {
 // first message of a brand-new container: nothing cached, wait for the connector
 async function waitForBriefing($: any) {
   if (await heldApproval($)) return   // R2: no loadBriefing while an approval is pending
+  // 0.27.21 (item 4.2.1-5317, B): a cloud session whose connector is not listed yet: look for it up to WAIT_FIRST_MS before it is called not connected
+  if ((await pathNow($)) === 'connector' && !(await seatKeyOf($)) && !(await heldKey($))) {
+    for (const until = (await nowMs($)) + WAIT_FIRST_MS; !(await kinitroTools($)).source && (await nowMs($)) < until;) await $.clock.sleep(1000)
+    if (!(await kinitroTools($)).source) { briefingError = NOT_CONNECTED_REASON; return }
+  }
   if (await signInWaiting($)) return  // 0.25.0: nor before the device sign-in is approved
   const until = Date.now() + WAIT_FIRST_MS
   while (!briefing && !needsDomain && !bindBlocked() && Date.now() < until) {
@@ -2386,6 +2484,7 @@ async function wakeRound($: any) {
       const n = await requeueStale($, now)
       if (n) { repeatsSent += n; await log($, `heartbeat: ${n} message(s) woken earlier without a turn are handed again`) }
     }
+    await pollChoice($)   // 0.27.21 (item 4.2.1-5317, E)
     await flushOutbox($)
     const fetched = await fetchInbox($, true, scanFrom)
     if (beat) await noteConnection($, fetched, now)
@@ -2846,25 +2945,31 @@ async function wakeOnInbox($: any) {
   sibWakeAt = sibWakeAt.filter((t) => now - t < SIB_WAKE_WINDOW_MS)
   const hold = sibWakeAt.length >= SIB_WAKE_MAX
   const nonce = Math.random().toString(36).slice(2, 10).padEnd(4, '0')
-  const { shown, total, repeat } = await takeInbox($, hold, { nonce, at: now })
-  if (hold && !sibHeldTold) { sibHeldTold = true; await log($, `inbox wake: ${sibWakeAt.length} wakes by messages of this seat's other sessions within 10 minutes; further ones wait for the next prompt`) }
-  if (!hold) sibHeldTold = false
-  if (!shown.length) return
+  const chosen = chosenWake   // 0.27.21 (item 4.2.1-5317, E): the prompt after the plugin's own poll bound the session; this round carries it, the inbox follows in the next
+  let shown: InMsg[] = [], total = 0, repeat = 0
+  if (chosen) chosenWake = undefined
+  else {
+    ;({ shown, total, repeat } = await takeInbox($, hold, { nonce, at: now }))
+    if (hold && !sibHeldTold) { sibHeldTold = true; await log($, `inbox wake: ${sibWakeAt.length} wakes by messages of this seat's other sessions within 10 minutes; further ones wait for the next prompt`) }
+    if (!hold) sibHeldTold = false
+    if (!shown.length) return
+  }
   wakeQueued = true
   const cur: WakeSubmit = { shown, startedAt: now, abandoned: false, nonce }
   wakeSubmit = cur
   try {
-    await $.prompt.submit({ text: wakeText(shown, total, repeat) + wakeTag(nonce) })
+    await $.prompt.submit({ text: (chosen ?? wakeText(shown, total, repeat)) + wakeTag(nonce) })
     if (cur.abandoned) return   // released after 15 minutes: its messages were told again and another wake may be under way
     resolvedWakes.add(nonce)
     await markWakeResolved($, nonce, await nowMs($))   // 0.27.18: the 15 minutes of a later repeat (after a restart) count from here
     wakeHungAt = undefined
     if (shown.some((m) => m.sib)) sibWakeAt.push(now)
     wakesSent++
-    await log($, `inbox wake ${nonce}: ${total} new message(s) submitted${repeat ? ` (repeat ${repeat})` : ''}`)
+    await log($, chosen ? `inbox wake ${nonce}: the user's choice bound the session; the agent is told` : `inbox wake ${nonce}: ${total} new message(s) submitted${repeat ? ` (repeat ${repeat})` : ''}`)
   } catch (err: any) {
     if (cur.abandoned) return
-    await untellShown($, shown)
+    if (chosen) { if (++chosenWakeTries < 2) chosenWake = chosen }   // one more try at the next round
+    else await untellShown($, shown)
     await log($, `inbox wake failed: ${String(err?.message ?? err).slice(0, 200)}`)
   } finally { if (!cur.abandoned) { wakeQueued = false; wakeSubmit = undefined } }
 }
@@ -3499,7 +3604,7 @@ const SEAT_PROBLEM = (slug: string) => `This session could not start as its seat
 const REOPEN_PROBLEM = (slug: string | undefined) => `This session holds no session key yet; the plugin opens its seat${slug ? ` in ${slug}` : ''} again with open-domain, without a sign-in.`   // 0.27.15 (item 4.2.1-5333)
 const KEY_LOST_PROBLEM = (code: string | undefined) => `The session key was lost and could not be renewed (${code === 'transport' ? 'kinitro.ai could not be reached' : 'kinitro.ai refused it'}).`
 const BROWSER_SIGNIN = 'Sign in through the browser: type /mcp, choose kinitro, press Authenticate and finish the login on the kinitro.ai page, then tell me. A terminal without a browser (SSH): add the email-code server (claude mcp add --transport http -s user kinitro_device https://methos.kinitro.ai/mcp/device), set the sign-in path to device and start a new session.'
-const fixOf = (k: keyof typeof FIX, kind: SurfaceKind) => (envSync() === 'TEST' && (k === 'noTools' || k === 'signIn') ? TEST_ADD : (k === 'noTools' || k === 'signIn') && (kind === 'terminal' || kind === 'desktop') && pathMirror?.path !== 'device' ? BROWSER_SIGNIN : FIX[k][kind])   // 0.26.1: the OAuth path signs in through the browser   // 0.26.1: Test is added by the tester
+const fixOf = (k: keyof typeof FIX, kind: SurfaceKind) => (envSync() === 'TEST' && (k === 'noTools' || k === 'signIn') ? TEST_ADD : (k === 'noTools' || k === 'signIn') && pathMirror?.path === 'connector' && kind !== 'cowork' ? CONNECTOR_REAUTH_FIX : (k === 'noTools' || k === 'signIn') && (kind === 'terminal' || kind === 'desktop') && pathMirror?.path !== 'device' ? BROWSER_SIGNIN : FIX[k][kind])   // 0.26.1: the OAuth path signs in through the browser   // 0.26.1: Test is added by the tester
 
 // 0.27.12 (item 4.2.1-5090, D4): a session whose briefing is loaded and whose key is gone gets a new key at the next prompt or status
 async function ensureKey($: any) {
@@ -3873,6 +3978,12 @@ export const register: Register = (on, opts) => {
     if (!key && !legacy && !binding && !KEYLESS_VERBS.has(verb) && (await rebindOnce($))) key = await heldKey($)
     const isSend = verb === 'send-agent-message'   // 0.27.11 (item 4.2.1-5202): the own-send ledger
     if (isSend) ownSendsInFlight++
+    // 0.27.21 (item 4.2.1-5317, D1): everything new in this hook (the hold, the titled link, the background poll, the bind inside the call) is for a keyless adopted
+    // connector with no key held before this call; the bundled-server path of the terminal and the Cowork connector keep their behaviour
+    const keylessGate = adopted && !key && (await opensWithoutKey($))
+    const holdThis = keylessGate && verb === 'open-domain' && typeof e.request === 'string' && !binding && !ownRequests.has(String(e.request))
+    const holdFrom = await nowMs($)   // the hold is counted from the START of the agent's call
+    if (holdThis) choiceHolds++
     let r: any
     try {
       r = await next(withSession(e, verb, given ?? key))
@@ -3881,7 +3992,19 @@ export const register: Register = (on, opts) => {
         if (key) r = await next(withSession(e, verb, given ?? key))
       }
       if (isSend) await noteOwnSend($, resultText(r))   // any answer that names a messageId, ok or error: the server kept the row
-    } finally { if (isSend) ownSendsInFlight-- }
+      // 0.27.21 (item 4.2.1-5317, E): the agent's open-domain {request} must really wait for the choice: a transport that cuts the server's 25 s wait answers pending at
+      // once, so the plugin asks again (every CHOICE_LOOK_MS) - only after a FAST pending, and only while one more full server wait still fits in CHOICE_HOLD_MS from the start
+      if (holdThis) {
+        let askedAt = holdFrom
+        while (!r?.isError && r?.deny === undefined && /"status"\s*:\s*"pending"/.test(resultText(r))) {
+          if ((await nowMs($)) - askedAt >= CHOICE_FAST_MS) break   // the server waited: this pending is the answer
+          await $.clock.sleep(CHOICE_LOOK_MS)
+          if ((await nowMs($)) - holdFrom + CHOICE_SERVER_WAIT_MS > CHOICE_HOLD_MS) break
+          askedAt = await nowMs($)
+          r = await next(withSession(e, verb, given ?? key))
+        }
+      }
+    } finally { if (isSend) ownSendsInFlight--; if (holdThis) choiceHolds-- }
     // 0.27.12 (item 4.2.1-5090): a refused seat is answered plainly at the failing call, not with the server's "Disconnect and connect again"
     if (r?.isError && bindBlocked() && needsRecovery(resultText(r))) r = { result: JSON.stringify({ status: 'error', code: bindProblem!.code, message: `${SEAT_PROBLEM(bindProblem!.slug)} ${fixOf('seat', (await surfaceNow($)).kind)}` }), isError: true }
     const text = resultText(r)
@@ -3896,8 +4019,21 @@ export const register: Register = (on, opts) => {
     if (verb === 'open-domain' && !r?.isError && !r?.deny) {
       const k = sessionKeyOf(text)
       if (k) { await keepKey($, k); legacy = false }
-      if (!binding && !(e.request !== undefined && ownRequests.has(String(e.request)))) { followSeat = true; reloadDue = true; await log($, 'open-domain called by the agent: the binding follows the session at the next prompt') }
+      if (!binding && !(e.request !== undefined && ownRequests.has(String(e.request)))) {
+        followSeat = true; reloadDue = true; await log($, 'open-domain called by the agent: the binding follows the session')
+        // 0.27.21 (item 4.2.1-5317, F): bound now, not at the next prompt: the agent's next probe status, marker and call see the domain, the seat and the briefing
+        if (keylessGate && (await heldKey($))) { chooseSeen = undefined; await withBudget($, followNow($), TOOL_BUDGET_MS) }
+      }
     }
+    // 0.27.21 (item 4.2.1-5317, D, E): an open-domain without a domain answers a choice link: the person gets a titled link and the time it works; the wake round looks for the choice
+    if (verb === 'open-domain' && !r?.isError && !r?.deny && keylessGate) {
+      const rewritten = chooseAnswerFor(text, await nowMs($))
+      if (rewritten) {
+        try { const a = JSON.parse(rewritten); if (typeof a.request === 'string') chooseSeen = { sid: await syncSession($), request: a.request, expiresAt: String(a.expiresAt ?? '') } } catch { /* no handle */ }
+        return { result: scrubKey(rewritten) }
+      }
+    }
+
     if (!r?.isError && !r?.deny && FOLLOW_VERBS.has(verb) && (await read($, followA).catch(() => false))) { const w = writtenNode(verb, text); if (w) lastWritten = w }   // 0.26.0 (P11): follow mode
     // fix round L3: the whole result is looked at; with anything to strip, the answer is built from the scrubbed text only,
     // and a deny or an error stays an error
@@ -3915,6 +4051,7 @@ export const register: Register = (on, opts) => {
     if (action === 'off') return { result: JSON.stringify(await wakeOff($)) }   // 0.26.0 (P2): silences this session; "on" brings it back
     if (['set-domain', 'selection-start', 'selection-done', 'open-domain', 'sign-in', 'sign-in-check'].includes(String(action)) && (await seatKeyOf($))) return { result: JSON.stringify({ status: 'error', mode: SEAT_KEY_MODE, message: SEAT_KEY_NO_OPEN }) }   // 0.27.19 (item 4.2.1-5414)
     if (action === 'on') return { result: JSON.stringify(await wakeOn($)) }
+    if (followP && (await heldKey($))) await withBudget($, followP, TOOL_BUDGET_MS)   // 0.27.21 (item 4.2.1-5317, F): a bind under way (started inside the agent's own open-domain on a keyless connector) is waited for: status is never stale after it
     if (action === 'env') {   // 0.26.0 (P5): not listed in the probe description: Test is hidden from normal users
       const v = String(e.value ?? '').trim().toLowerCase()
       if (v !== 'prod' && v !== 'test') return { result: JSON.stringify({ status: 'error', message: 'The environment is prod or test.' }) }
@@ -4024,7 +4161,10 @@ export const register: Register = (on, opts) => {
         openInPane($, ap.url).catch(() => undefined)
         return { result: JSON.stringify(approvalResult(ap)) }
       }
-      const r = await withBudget($, bindDomain($, slug), TOOL_BUDGET_MS)
+      const bp = bindDomain($, slug)
+      bp.catch(() => undefined)
+      let r = await withBudget($, bp, TOOL_BUDGET_MS)
+      if (r === OVER && (await opensWithoutKey($))) r = await withBudget($, bp, BIND_MORE_MS)   // 0.27.21 (item 4.2.1-5317, F): a cloud bind is several calls over the proxy: one longer window before "still binding"
       if (r === OVER) return { result: JSON.stringify(STILL_BINDING) }
       if (r.approval) openInPane($, r.approval.url).catch(() => undefined)
       return { result: JSON.stringify(confirmation(slug, r)) }
@@ -4121,8 +4261,13 @@ export const register: Register = (on, opts) => {
     // 0.27.15 (item 4.2.1-5333, criterion 4): after the reopen attempt. Refused: the email-code sign-in, once. Not refused and still no key: open-domain first.
     if (keylessPath(await pathNow($)) && !(e as any).agentId && !bindBlocked() && !(await heldKey($)) && !(await heldSignIn($))) {   // a refused seat is told by 5090's seat block, not here
       const sid = await syncSession($)
-      if (await opensWithoutKey($)) { if (reopenToldSid !== sid) { reopenToldSid = sid; signInBlocks.push(await reopenAsk($)) } }
+      if (await opensWithoutKey($)) { if (reopenToldSid !== sid && !needsDomain) { reopenToldSid = sid; signInBlocks.push(await reopenAsk($)) } }   // 0.27.21: no domain yet: the connect block below is the one hint
       else if (openRefusedSid === sid && firstDeviceSid !== sid) { firstDeviceSid = sid; const si = await emailStep($, signInBlocks); if (si) signInBlocks.push(signInContextBlock(si)) }
+    }
+    // 0.27.21 (item 4.2.1-5317, B): the cloud session's connector has no usable tool: ONE plain log-on line, once; never an email, a password or a code
+    if (!(e as any).agentId && (await pathNow($)) === 'connector' && !(await seatKeyOf($))) {
+      const sid = await syncSession($)
+      if (!(await kinitroTools($)).source && logonToldSid !== sid) { logonToldSid = sid; signInBlocks.push(CONNECTOR_LOGON_ASK) }
     }
     // R2: each user turn looks at a pending approval again, in the background (the hot path awaits no network call)
     const apNow = await heldApproval($)
@@ -4155,12 +4300,8 @@ export const register: Register = (on, opts) => {
       }
     } catch (err: any) { await log($, `pending binding failed: ${err?.message ?? err}`) }
     if (reloadDue) {
-      // 0.24.0: the agent called open-domain itself; the binding follows the session's working domain
-      reloadDue = false
-      const was = domainRef, kept = briefing
-      await loadBriefing($)
-      if (!briefing) briefing = kept
-      else if (domainRef !== was) await update($, startPackA, () => true)
+      // 0.24.0: the agent called open-domain itself; the binding follows the session's working domain (0.27.21: also at once, see followNow)
+      await followNow($)
     } else if (briefing && !needsDomain) {
       const age = Date.now() - Date.parse(briefing.loadedAt ?? '1970-01-01')
       const limit = (await read($, testModeA)) ? TEST_REFRESH_MS : REFRESH_MS
@@ -4188,7 +4329,8 @@ export const register: Register = (on, opts) => {
     // (Cowork) the marker is the one status line: [kinitro 0.26.1] <Domain> · <Seat> · mirror on · context N %
     const surf = await surfaceNow($)
     const mark = `[${markFor(await envNow($))} ${VERSION}]`
-    const briefingState = briefing ? briefing.code : apNow ? `pending approval (${apNow.slug})` : 'MISSING (' + briefingError + ')'
+    const choosing = !!needsDomain && !briefing && !apNow && keylessPath(await pathNow($)) && (await opensWithoutKey($)) && !(await heldKey($))   // 0.27.21 (item 4.2.1-5317): an authorised connector, no key, no domain
+    const briefingState = briefing ? briefing.code : apNow ? `pending approval (${apNow.slug})` : choosing ? 'MISSING (no domain chosen yet)' : 'MISSING (' + briefingError + ')'
     const seatShown = seatName ?? briefing?.agentName
     const statusLine = briefing
       ? [briefing.domainName ?? domainRef, seatShown && seatShown !== (briefing.domainName ?? domainRef) ? seatShown : undefined, `mirror ${(await mirrorEnabled($)) ? 'on' : 'off'}`].filter(Boolean).join(' · ')
@@ -4224,8 +4366,17 @@ export const register: Register = (on, opts) => {
         bindToldKey = told
       }
     }
-    if (signInBlocks.length) { blocks.push(...signInBlocks); injected.push(codeTyped ? 'Sign-in pending, code typed' : signInBlocks[0] === EMAIL_ASK ? 'Sign-in email' : signInBlocks[0] === CONNECTOR_REAUTH_ASK ? 'Reauthorise connector' : signInBlocks[0]!.startsWith(REOPEN_HEAD) ? 'Reopen seat' : 'Sign-in pending') }
+    if (signInBlocks.length) { blocks.push(...signInBlocks); injected.push(codeTyped ? 'Sign-in pending, code typed' : signInBlocks[0] === EMAIL_ASK ? 'Sign-in email' : signInBlocks[0] === CONNECTOR_REAUTH_ASK ? 'Reauthorise connector' : signInBlocks[0] === CONNECTOR_LOGON_ASK ? 'Connector not connected' : signInBlocks[0]!.startsWith(REOPEN_HEAD) ? 'Reopen seat' : 'Sign-in pending') }
     if (apNow) { blocks.push(approvalContextBlock(apNow)); injected.push('Approval pending') }   // R8: replaces the domain block
+    else if (needsDomain && keylessPath(await pathNow($)) && (await opensWithoutKey($))) {
+      // 0.27.21 (item 4.2.1-5317, C, D, E): the connector is authorised and opens without a key: ONE block replaces the domain question, the reopen hint and the marker's set-domain text
+      if (!(await heldKey($))) {
+        const live = chooseSeen && chooseSeen.sid === (await syncSession($)) && Date.parse(chooseSeen.expiresAt) > (await nowMs($)) ? chooseSeen : undefined
+        const prefix = await kinitroPrefix($)
+        blocks.push(live ? connectWaitAsk(prefix, live.request, Math.max(1, Math.round((Date.parse(live.expiresAt) - (await nowMs($))) / 60000))) : connectAsk(prefix, await read($, approvedA)))
+        injected.push(live ? 'Choice pending' : 'Connect domain')
+      }
+    }
     else if (needsDomain) {
       const approved = await read($, approvedA)
       const url = await read($, selectorUrlA)

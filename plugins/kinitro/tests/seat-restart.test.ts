@@ -141,7 +141,8 @@ describe('seat self-reconnect after a restart (item 4.2.1-5333)', () => {
     makeWorld(on, { files: new Map(), cwd: '/w/b', root: '/w/b', sid: SID, env: CLOUD, tools: VERBS.map((v) => P + v), verbs: verbs as any })
     await start($)
     await notice($)
-    expect(ctx[0]).toContain(REOPEN_ASK_ANY)
+    expect(ctx[0]).toContain('this session is connected but works in no domain yet')   // 0.27.21 (item 4.2.1-5317): the one connect block replaces the reopen hint when no domain is known
+    expect(ctx[0]).not.toContain('holds no session key')
     expect(ctx[0]).not.toContain(REAUTH_ASK)
     expect(ctx[0]).not.toMatch(/email/i)   // the not-refused hint does not mention an email at all
     const st = await statusOf($)
@@ -149,7 +150,7 @@ describe('seat self-reconnect after a restart (item 4.2.1-5333)', () => {
     expect(JSON.stringify(st.problems)).not.toMatch(/email/i)
     expect(JSON.stringify(st.problems)).not.toContain('not signed in')
     await notice($)
-    expect(ctx[1]).not.toContain('holds no session key')   // once
+    expect(ctx[1]).not.toContain('holds no session key')   // 0.27.21: the connect block stays until a domain is chosen; the reopen hint is not given
     s.refuseOpen = true
     await ($ as any).tool.call({ tool: `${P}open-domain`, domain: 'dom-methos' })   // the model follows the hint; kinitro.ai refuses
     await notice($)
