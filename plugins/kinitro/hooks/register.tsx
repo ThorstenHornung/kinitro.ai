@@ -4366,7 +4366,7 @@ export const register: Register = (on, opts) => {
         bindToldKey = told
       }
     }
-    if (signInBlocks.length) { blocks.push(...signInBlocks); injected.push(codeTyped ? 'Sign-in pending, code typed' : signInBlocks[0] === EMAIL_ASK ? 'Sign-in email' : signInBlocks[0] === CONNECTOR_REAUTH_ASK ? 'Reauthorise connector' : signInBlocks[0]!.startsWith(REOPEN_HEAD) ? 'Reopen seat' : 'Sign-in pending') }
+    if (signInBlocks.length) { blocks.push(...signInBlocks); injected.push(codeTyped ? 'Sign-in pending, code typed' : signInBlocks[0] === EMAIL_ASK ? 'Sign-in email' : signInBlocks[0] === CONNECTOR_REAUTH_ASK ? 'Reauthorise connector' : signInBlocks[0] === CONNECTOR_LOGON_ASK ? 'Connector not connected' : signInBlocks[0]!.startsWith(REOPEN_HEAD) ? 'Reopen seat' : 'Sign-in pending') }
     if (apNow) { blocks.push(approvalContextBlock(apNow)); injected.push('Approval pending') }   // R8: replaces the domain block
     else if (needsDomain && keylessPath(await pathNow($)) && (await opensWithoutKey($))) {
       // 0.27.21 (item 4.2.1-5317, C, D, E): the connector is authorised and opens without a key: ONE block replaces the domain question, the reopen hint and the marker's set-domain text
