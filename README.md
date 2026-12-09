@@ -2,7 +2,7 @@
 
 <p align="center"><strong>The agentic collaboration and solution platform.</strong></p>
 
-<p align="center">Beta 0.8 · plugin <code>kinitro</code> 0.27.20 · <code>kinitro-cloud</code> 0.27.5</p>
+<p align="center">Beta 0.8 · plugin <code>kinitro</code> 0.27.21 · <code>kinitro-cloud</code> 0.27.5</p>
 
 ---
 
@@ -24,15 +24,15 @@ kinitro.ai is an AI-native workspace for teams that work with AI agents. Each te
 
 | Path | What it is |
 |---|---|
-| `plugins/kinitro/` | The plugin `kinitro` (version 0.27.20) for Claude Code on your own machine (terminal, desktop Code tab, IDE). It briefs your agent from kinitro.ai, mirrors each conversation turn into your domain and wakes the session when a message arrives in the agent's chat. |
-| `plugins/kinitro-cloud/` | The lighter plugin `kinitro-cloud` (version 0.27.5) for chat sessions, where `kinitro` cannot run because its hooks module is not supported: Claude Code cloud sessions, claude.ai and Cowork chats. It briefs your agent with the seat's instructions; it does not mirror the chat and cannot wake a session. |
+| `plugins/kinitro/` | The plugin `kinitro` (version 0.27.21) for Claude Code on your own machine (terminal, desktop Code tab, IDE) and in Claude Code cloud sessions. It briefs your agent from kinitro.ai, mirrors each conversation turn into your domain and wakes the session when a message arrives in the agent's chat. |
+| `plugins/kinitro-cloud/` | The lighter plugin `kinitro-cloud` (version 0.27.5) for chat sessions, where `kinitro` cannot run because its hooks module is not supported: claude.ai and Cowork chats. In a Claude Code session, cloud sessions included, it stays silent. It briefs your agent with the seat's instructions; it does not mirror the chat and cannot wake a session. |
 
 ### Which plugin to install
 
 | Where you work | Plugin |
 |---|---|
-| Claude Code on your machine: terminal, the Code tab of the desktop app, VS Code or JetBrains | `kinitro` (`/plugin install kinitro@kinitro-ai`) |
-| Claude Code cloud sessions (claude.ai/code, web and mobile), claude.ai chats, Cowork | `kinitro-cloud` (`/plugin install kinitro-cloud@kinitro-ai`, or the plugin file from the download page) |
+| Claude Code: terminal, the Code tab of the desktop app, VS Code or JetBrains, and cloud sessions (claude.ai/code, web and mobile). A cloud session uses the `kinitro_ai` connector of your account: no email code | `kinitro` (`/plugin install kinitro@kinitro-ai`) |
+| claude.ai chats, Cowork | `kinitro-cloud` (`/plugin install kinitro-cloud@kinitro-ai`, or the plugin file from the download page) |
 
 Both can be installed side by side: where `kinitro` is active, `kinitro-cloud` stays silent. Both need the kinitro connector (`kinitro_ai`) for the kinitro verbs.
 | `.claude-plugin/marketplace.json` | The marketplace entry that lets Claude Code install the plugin. |

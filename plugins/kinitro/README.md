@@ -28,6 +28,12 @@ You do not need to type commands. Ask in your own words ("kinitro status", "conn
 2. Claude Code shows the kinitro server as needing a login at the first use. Sign in once per Claude Code config folder: type /mcp, choose kinitro, press Authenticate and finish the login in the browser on the same machine. Every later session in that folder reuses the token, with no email code.
 3. Type `/kinitro` and choose your domain.
 
+**Claude Code cloud session**
+The `kinitro_ai` connector of your account is the connection. There is no email code and no sign-in in the session. The first reply tells you what to do next:
+- The connector is not connected: one line says where to connect it (Settings > Connectors > kinitro_ai > Connect). Do that, then send any message.
+- You named a domain and seat in your message or the session prompt: the agent binds them in one step and says which seat it works as.
+- Nothing named: you get one link, "Choose your kinitro.ai domain and seat", and the minutes it works. Choose on that page. The agent carries on by itself; if it had stopped, the plugin sends one prompt ("the user chose ... this session is bound"). You do not need to say "done".
+
 No local browser (SSH)? Add the email-code server by hand (`claude mcp add --transport http -s user kinitro_device https://methos.kinitro.ai/mcp/device`), set the sign-in path to device (`/kinitro sign-in-path device`) and start a new session; the plugin then signs in by email code. Never type the code in the chat.
 
 ## Daily use
@@ -57,6 +63,8 @@ Say "kinitro status" (in the Claude Code terminal also `/kinitro status`). It na
 
 - The next prompt carries "kinitro: connection to your seat is lost, messages are not arriving; say 'kinitro status'" (0.27.17): the plugin could not re-open your seat by itself. Run `/kinitro status` and follow its fix (usually `/kinitro refresh`, or re-authorise the kinitro.ai connector).
 - The marker line ends with `inbox wake stopped (...)` (0.27.14), or `/kinitro status` says `inbox wake: STOPPED`: messages to your seat no longer start a turn. Run `/reload-plugins`; if it stays, restart the session with `claude --resume`. A marker line that was there and is gone means the hooks module itself stopped: same fix.
+- A cloud session says "kinitro.ai is not connected" or the marker says `the kinitro.ai connector is not connected` (0.27.21): the connector lists no usable tool. Connect `kinitro_ai` in Settings > Connectors (Claude Code: `/mcp`, choose kinitro_ai, Authenticate), then send any message.
+- The marker says `briefing MISSING (no domain chosen yet)` (0.27.21): no domain is known yet. Name the domain and seat, or use the one link the agent shows. `/kinitro status` is current right after the agent has opened a domain.
 - A cloud seat answers `session_key_required` after its container restarted, or asks for your email: from 0.27.15 the plugin reopens the seat itself with `open-domain`, and `/kinitro status` shows `signed in: yes` again within the first turn. If status says "This session holds no session key yet", run `/kinitro refresh`; only if kinitro.ai refuses that call, re-authorise the kinitro.ai connector (claude.ai: Settings > Connectors > kinitro_ai > Connect; Claude Code: `/mcp`, choose kinitro_ai, Authenticate).
 
 Support: support@kinitro.ai
