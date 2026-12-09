@@ -277,6 +277,22 @@ describe('the connect instruction of a cloud session (item 4.2.1-5317)', () => {
     expect(w.prompts).toHaveLength(1)
   })
 
+  test('CS13 (E): a new session id (as after /clear) clears a pending chosen wake: the "this session is bound" prompt is not submitted in the new session', AUTO, async ($, on) => {
+    const s = newSrv(); const w = mk(on, s)
+    await start($)
+    await person($, w)
+    await call(w, $, 'open-domain')
+    s.chosen = true
+    w.sub.reject = true                                                          // the host refuses the plugin's prompt: the chosen wake stays pending for one more try
+    await w.clock.advance(61_000); await tick()
+    expect(w.sub.calls).toBe(1)                                                  // the poll bound the session and the first submit was refused
+    expect(w.prompts).toHaveLength(0)
+    w.sid = 'sid-after-clear'                                                    // /clear: the same plugin, a new session id
+    for (let i = 0; i < 4; i++) { await w.clock.advance(61_000); await tick() }
+    expect(w.sub.calls).toBe(1)                                                  // no retry in the new session
+    expect(w.prompts).toHaveLength(0)
+  })
+
   test('CS5b (E): while the link is open the next prompt carries the short wait block (request, minutes left), not a second link', AUTO, async ($, on) => {
     const s = newSrv(); const w = mk(on, s)
     await start($)
