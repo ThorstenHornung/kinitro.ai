@@ -2,7 +2,7 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased (item #5930; version not bumped here, the release sets it)
+## 0.27.22 (14.12.2026)
 - THE BIND TELLS ITS CAUSE AND NO LONGER REFUSES A SEAT WITHOUT TYPED INSTRUCTIONS. The load failure "agent <name> has no instructions yet" hid three cases. (A) `get-briefing` failed (swallowed until now): the reason is `get-briefing failed: <message>` (scrubbed, no token or key), in `set-domain`, the log and `probe` status. (B) The answer was not JSON or had no `instructions` array: `briefing answer not readable: <first 200 characters>` (scrubbed), logged. (C) No typed slot has text but the answer's `text` does: `text` is the briefing (log `briefing from get-briefing text (no typed instructions)`). Everything empty: the session binds with an empty briefing (`bound:true`, `warning`, log `no briefing yet`), as the server help documents (briefing-plugin, first-call).
 - Tests T1 to T5 in agent-node-briefing.test.ts (the two tests that asserted "has no instructions yet" changed); docs/plugin-reference.md (load description and the troubleshooting rows).
 
