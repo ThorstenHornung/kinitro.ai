@@ -146,3 +146,27 @@ test('an API without the instruction set (answer has no instructions array) is "
   expect(logOf(w)).toContain('briefing answer not readable')
   expect(logOf(w)).not.toContain('has no instructions yet')
 })
+
+// #5930 T6: a get-briefing error answer that is JSON ({ status: 'error', message }) reaches the status and the log as exactly
+// "get-briefing failed: <message>", key masked. The test host turns a tool.call isError answer into a deny (T1), so the JSON answer is
+// delivered unwrapped the way the direct route does: tool.call is denied, no own tool is listed, and $.mcp.call answers the error content.
+test('T6: a JSON error answer from get-briefing shows its own message, not "has no instructions yet"', async ($, on) => {
+  const message = `briefing store unavailable for session ${KEY}; retry later`
+  const answer = JSON.stringify({ status: 'error', error: 'briefing_unavailable', message })
+  const w = mk(on, { 'get-briefing': () => ({ result: answer, isError: true }) })
+  on('mcp.call', async (_$: any, e: any) => {
+    if (e.tool !== 'get-briefing') throw new Error(`no implementation for mcp.call ${e.tool}`)
+    return { value: { content: [{ type: 'text', text: answer }], isError: true } }
+  })
+  await probe($, 'reload')
+  const st = await probe($, 'status')
+  const log = logOf(w)
+  const exact = 'get-briefing failed: briefing store unavailable for session [session key held by the kinitro plugin]; retry later'
+  expect(log).toContain(`briefing FAILED: ${exact}\n`)
+  expect(log).toContain(`Z ${exact}\n`)
+  expect(st).toContain(exact)
+  expect(st + log).not.toContain('has no instructions yet')
+  expect(st + log).not.toContain(KEY)
+  expect(st + log).not.toContain('denied:')
+  expect(cacheOf(w)).toBe('')
+})

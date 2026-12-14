@@ -224,6 +224,10 @@ When no kinitro.ai tool is visible, the `probe` status shows `kinitro.ai tools: 
 
 **Claude Code cloud sessions** that install the plugin take the `connector` path (`CLAUDE_CODE_REMOTE`; status `sign-in path: connector`) and adopt the account connector `kinitro_ai` (`mcp__kinitro_ai__<verb>`) as the plugin's connection. That connector is signed in through the claude.ai account, so the plugin opens the session with `open-domain` itself, also after a container restart (0.27.15); no sign-in and no email code is asked. When the connector lists no usable tool the plugin gives the agent one log-on line (Settings > Connectors > kinitro_ai > Connect) and the agent calls no kinitro.ai tool. When the connector refuses `open-domain` (`session_key_required`), the connector is re-authorised. Without the plugin the connector works as a plain connection: the agent calls `open-domain` once and passes the returned session key on every call, as the connector's own texts say.
 
+## Running the plugin tests
+
+`claude plugin test plugins/kinitro` runs every `*.test.ts` file in its own child and prints the totals on the console only; it writes no report file. For counts that come from an artifact (R11) run `py tools/plugin-test-junit.py plugins/kinitro -o report.xml`. It starts the same child per file (`claude plugin test --file <file> <dir>`), reads the `claude-plugin-test-report` line each child prints (one entry per test with its failure text) and writes a JUnit XML with `tests`, `failures`, `errors` and `skipped` on `<testsuites>`. A file whose child prints no report counts as one error. The exit code is 1 on any failure or error. `BUN_OPTIONS=--reporter=junit` does not reach the tests: the parent command ignores it.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
