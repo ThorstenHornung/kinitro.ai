@@ -1808,7 +1808,7 @@ function confirmation(slug: string, bound: { text: string; approval?: Approval; 
   const message = bound.text
   const ok = domainRef === slug && !!briefing
   return ok
-    ? { bound: true, domain: briefing?.domainName ?? slug, agent: briefing?.agentName ?? null, seat: seatName ?? briefing?.agentName ?? null, domainView: message.split('domain view: ')[1] ?? null, ...(seatProblem ? { seatProblem, seats: seatChoices } : {}), sayToUser: `This session now works for ${briefing?.domainName ?? slug}${briefing?.agentName && briefing.agentName !== briefing.domainName ? ` with the agent ${briefing.agentName}` : ''}.${seatProblem ? ' ' + seatProblem : ''}` }
+    ? { bound: true, ...(briefing && !briefing.raw ? { warning: 'no briefing yet: this seat has no instructions on its agent node or its AIAgent and get-briefing gave no text; the session is bound with an empty briefing' } : {}), domain: briefing?.domainName ?? slug, agent: briefing?.agentName ?? null, seat: seatName ?? briefing?.agentName ?? null, domainView: message.split('domain view: ')[1] ?? null, ...(seatProblem ? { seatProblem, seats: seatChoices } : {}), sayToUser: `This session now works for ${briefing?.domainName ?? slug}${briefing?.agentName && briefing.agentName !== briefing.domainName ? ` with the agent ${briefing.agentName}` : ''}.${seatProblem ? ' ' + seatProblem : ''}` }
     : { bound: false, reason: message, ...(toolSource ? {} : { sayToUser: coworkSync() ? COWORK_CONNECT : envSync() === 'TEST' ? TEST_ADD : pathMirror?.path === 'connector' ? CONNECTOR_LOGON_LINE : `You are not signed in to kinitro.ai yet; I start the email-code sign-in now.` }) }
 }
 
@@ -2127,21 +2127,38 @@ async function loadBriefing($: any) {
     // the agent node's instruction set (server: AIAgent first, agent node appended, persona replaced)
     const layers: string[] = []
     let set: InstructionSet | undefined
+    let gbAnswer: any
     try {
-      const gb = seatKey ? seatGb : await mcp($, 'get-briefing', { moment: 'start' })
-      set = instructionSet(gb)
-      if (gb?.agentNodeId && gb.agentNodeId !== agentId) await log($, `get-briefing served agent node ${gb.agentNodeId} (bound agent ${agentId})`)
-    } catch (err: any) { await log($, `get-briefing failed: ${err?.message ?? err}`) }
-    if (set) layers.push(...Object.entries(set).map(([t, v]) => `${t} (${v.source})`))
-    else {
-      // 0.27.0 (R11): the fallback for an API without `instructions` named the agent node by its code and is withdrawn; get-briefing answers `instructions` on every answer
-      await log($, 'get-briefing carries no instruction set')
-      set = {}
+      gbAnswer = seatKey ? seatGb : await mcp($, 'get-briefing', { moment: 'start' })
+      set = instructionSet(gbAnswer)
+      if (gbAnswer?.agentNodeId && gbAnswer.agentNodeId !== agentId) await log($, `get-briefing served agent node ${gbAnswer.agentNodeId} (bound agent ${agentId})`)
+    } catch (err: any) {
+      // 0.27.22 (item #5930, case A): a failed get-briefing is not "no instructions yet"; its own error is the bind's reason (scrubbed, no key)
+      if (err instanceof ApprovalNeeded || err instanceof DomainAmbiguous) throw err
+      const m = scrubKey(String(typeof err?.answer?.message === 'string' ? err.answer.message : err?.message ?? err)).replace(/^get-briefing: /, '')   // the server's own message when it sent one
+      await log($, `get-briefing failed: ${m}`)
+      throw new Error(`get-briefing failed: ${m}`)
     }
-    const sections = composeSections(set, parseSections)
+    if (!set) {
+      // 0.27.22 (#5930, case B): the answer was not JSON (mcp() then gives { text: raw }) or has no `instructions` array; the load says so, with the answer's start
+      // 0.27.0 (R11): the fallback for an API without `instructions` named the agent node by its code and is withdrawn; get-briefing answers `instructions` on every answer
+      const keys = gbAnswer && typeof gbAnswer === 'object' ? Object.keys(gbAnswer) : []
+      const shown = scrubKey(keys.length === 1 && typeof gbAnswer.text === 'string' ? gbAnswer.text : JSON.stringify(gbAnswer ?? null)).slice(0, 200)
+      await log($, `get-briefing carries no instruction set; briefing answer not readable: ${shown}`)
+      throw new Error(`briefing answer not readable: ${shown}`)
+    }
+    layers.push(...Object.entries(set).map(([t, v]) => `${t} (${v.source})`))
+    let sections = composeSections(set, parseSections)
     personaSource = set['instruction-persona'] ? `${agentCode} instruction-persona (${set['instruction-persona'].source})` : 'none'
-    if (!Object.keys(sections).length) throw new Error(`agent ${agent?.name ?? agentCode} has no instructions yet: no instruction-* on its agent node or its AIAgent`)
-    const raw = Object.entries(sections).map(([k, v]) => `## ${k}\n${v}`).join('\n\n')
+    // 0.27.22 (#5930, cases C and empty): no typed slot has text. The composed start briefing (`text`) is the briefing, as the connector session works from it;
+    // with no text either, the bind holds with an empty briefing, as the server help says ("an empty answer binds with an empty briefing").
+    let composed = ''
+    if (!Object.keys(sections).length) {
+      composed = typeof gbAnswer?.text === 'string' && gbAnswer.text.trim() ? gbAnswer.text : ''
+      if (composed) { sections = { [S.start]: composed }; layers.push('get-briefing text'); await log($, 'briefing from get-briefing text (no typed instructions)') }
+      else await log($, `no briefing yet: agent ${agent?.name ?? agentCode} has no instruction-* on its agent node or its AIAgent and get-briefing gave no text; bound with an empty briefing`)
+    }
+    const raw = composed || Object.entries(sections).map(([k, v]) => `## ${k}\n${v}`).join('\n\n')
     briefing = { raw, sections, code: agentCode, loadedAt: new Date().toISOString(), source: 'kinitro.ai', domainCode, agentCode, domainRef, domainName: dom?.name, agentName: agent?.name, layers: layers.join(', '), agentNodeId: String(agentId), domainId: String(domainId) }
     keySeatId = String(agentId)
     if (domainRef && (await heldKey($))) await keepSeatBound($, domainRef, keySeatId)
