@@ -67,19 +67,82 @@ test('a domain without an agent node is refused with a plain message', async ($,
   expect(w.sent.some((s) => s.verb === 'get-briefing')).toBe(false)
 })
 
+const gbRaw = (text: string, instructions: Slot[] | undefined = []) => () => ({ result: JSON.stringify({ status: 'ok', situation: 'ColdStart', text, instructions }) })
+const logOf = (w: any) => w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
+const KEY = 'kss_' + 'A'.repeat(43)
+
 test('no message names general-procedures, also when nothing is found', async ($, on) => {
-  const w = mk(on, { 'get-briefing': gb([none('instruction-persona')]) })
+  const w = mk(on, { 'get-briefing': gbRaw('', [none('instruction-persona')]) })
   const st = await probe($, 'reload') + (await probe($, 'status'))
-  const log = w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
-  expect(log).toContain('has no instructions yet')
+  const log = logOf(w)
+  expect(log).toContain('no briefing yet')
   expect(log + st).not.toContain('general-procedures')
   expect(w.sent.some((s) => s.verb === 'list-edges')).toBe(false)
 })
 
-test('an API without the instruction set: the fallback that read the agent node by its code is withdrawn (0.27.0, R11); the load ends in "has no instructions yet", no call names a node code', async ($, on) => {
+// #5930 T1 (case A): a get-briefing call that fails is no "no instructions yet"; its real error reaches the status and the log
+test('T1: a failing get-briefing shows its own error, not "has no instructions yet"', async ($, on) => {
+  // the test host turns an error answer into a deny (no server resolved in this world); the plugin's message carries the real error text either way
+  const w = mk(on, { 'get-briefing': () => ({ result: `payload too large (${KEY})`, isError: true }) })
+  await probe($, 'reload')
+  const st = await probe($, 'status')
+  const log = logOf(w)
+  expect(st).toMatch(/MISSING \(get-briefing failed: .*payload too large/)
+  expect(log).toMatch(/get-briefing failed: .*payload too large/)
+  expect(st + log).not.toContain('has no instructions yet')
+  expect(st + log).not.toContain(KEY)
+  expect(cacheOf(w)).toBe('')
+})
+
+// T2 (case B): an answer that is not JSON (cut off) is "not readable", with its first 200 characters and no key
+test('T2: an answer that is not readable says so, with its first 200 characters and no key', async ($, on) => {
+  const w = mk(on, { 'get-briefing': () => ({ result: `{"status":"ok","text":"${'x'.repeat(300)} ${KEY}` }) })
+  await probe($, 'reload')
+  const st = await probe($, 'status')
+  const log = logOf(w)
+  expect(st).toContain('briefing answer not readable')
+  expect(log).toContain('briefing answer not readable')
+  expect(st + log).not.toContain('has no instructions yet')
+  expect(st + log).not.toContain(KEY)
+  expect(st).toContain('x'.repeat(100))
+  expect(st).not.toContain('x'.repeat(201))
+})
+
+// T3 (case C): typed slots empty, text present: the composed text is the briefing, and the bind holds
+test('T3: all typed slots empty but text present: set-domain binds with the text as the briefing', async ($, on) => {
+  const text = 'T'.repeat(5000)
+  const w = mk(on, { 'get-briefing': gbRaw(text, [none('instruction-persona'), none('instruction-standing')]) })
+  const r = JSON.parse(await probe($, 'set-domain', { domain: 'beta' }))
+  expect(r.bound).toBe(true)
+  const cached = JSON.parse(cacheOf(w))
+  expect(cached.raw).toBe(text)
+  expect(logOf(w)).toContain('briefing from get-briefing text (no typed instructions)')
+})
+
+// T4: everything empty: the bind holds with an empty briefing, as the server help documents
+test('T4: instructions and text empty: set-domain binds with an empty briefing and a warning', async ($, on) => {
+  const w = mk(on, { 'get-briefing': gbRaw('', []) })
+  const r = JSON.parse(await probe($, 'set-domain', { domain: 'beta' }))
+  expect(r.bound).toBe(true)
+  expect(JSON.parse(cacheOf(w)).raw).toBe('')
+  expect(logOf(w)).toContain('no briefing yet')
+  expect(await probe($, 'status')).not.toContain('MISSING')
+})
+
+// T5 (regression): a normal answer with the typed slots binds as before; the text does not replace them
+test('T5: typed slots present: they are the briefing, the text is not used', async ($, on) => {
+  const w = mk(on, { 'get-briefing': gbRaw('COMPOSED-TEXT', [{ type: 'instruction-persona', source: 'node', text: 'NODE-PERSONA' }]) })
+  const r = JSON.parse(await probe($, 'set-domain', { domain: 'beta' }))
+  expect(r.bound).toBe(true)
+  expect(cacheOf(w)).toContain('NODE-PERSONA')
+  expect(cacheOf(w)).not.toContain('COMPOSED-TEXT')
+})
+
+test('an API without the instruction set (answer has no instructions array) is "not readable"; no call names a node code (0.27.0, R11)', async ($, on) => {
   const w = mk(on, { 'get-briefing': () => ({ result: JSON.stringify({ status: 'ok' }) }) })
   await probe($, 'reload')
   expect(w.sent.some((s) => s.verb === 'load-node-content')).toBe(false)
   expect(w.sent.some((s) => 'nodeCode' in s.args)).toBe(false)
-  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').toContain('has no instructions yet')
+  expect(logOf(w)).toContain('briefing answer not readable')
+  expect(logOf(w)).not.toContain('has no instructions yet')
 })
