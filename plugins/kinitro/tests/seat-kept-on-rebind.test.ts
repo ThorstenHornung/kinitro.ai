@@ -13,8 +13,8 @@ const CLOUD = { CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_ENTRYPOINT: 'remote_desk
 const AUTO = { options: { signInPath: 'auto' }, timeoutMs: 20000 }
 const REC = `/u/.kinitro-ai/sessions/${SID}.json`
 
-type Srv = { minted: string[]; opened: Array<{ domain: unknown; agent: unknown; keyed: boolean }>; briefingFails: boolean; noAgentNode: boolean; openNoSeat: boolean; working: Record<string, string> }
-const newSrv = (x: Partial<Srv> = {}): Srv => ({ minted: [], opened: [], briefingFails: false, noAgentNode: false, openNoSeat: false, working: {}, ...x })
+type Srv = { minted: string[]; opened: Array<{ domain: unknown; agent: unknown; keyed: boolean }>; briefingFails: boolean; noAgentNode: boolean; openNoSeat: boolean; noDomainId: boolean; working: Record<string, string> }
+const newSrv = (x: Partial<Srv> = {}): Srv => ({ minted: [], opened: [], briefingFails: false, noAgentNode: false, openNoSeat: false, noDomainId: false, working: {}, ...x })
 const ok = (v: unknown) => ({ result: JSON.stringify(v) })
 const refuse = (v: unknown) => ({ result: JSON.stringify(v), isError: true })
 // the fake server: the connection's default seat is gone, so an open-domain WITHOUT an agent answers seat_unavailable (the live failure of #6166)
@@ -24,13 +24,13 @@ function server(s: Srv): Record<string, (a: Record<string, unknown>) => unknown>
   const node = (a: Record<string, unknown>) => (s.noAgentNode ? {} : { agentNode: { id: s.working[String(a.domainRef)], name: 'Cloud Development C1' } })
   const verbs: Record<string, (a: Record<string, unknown>) => unknown> = {
     'list-domains': () => ok({ domains: [{ id: 'dom-methos', slug: 'methos', approved: true, defaultAgentNodeId: 'def00000-0000-4000-8000-0000000000de' }] }),
-    'current-seat': (a) => (a.domainRef === undefined ? ok({ approved: [{ slug: 'methos', name: 'MethOS' }] }) : gate(a, { domain: { id: 'dom-methos', name: 'MethOS' }, ...node(a), approved: [{ slug: 'methos', name: 'MethOS' }] })),
+    'current-seat': (a) => (a.domainRef === undefined ? ok({ approved: [{ slug: 'methos', name: 'MethOS' }] }) : gate(a, { domain: s.noDomainId ? { name: 'MethOS' } : { id: 'dom-methos', name: 'MethOS' }, ...node(a), approved: [{ slug: 'methos', name: 'MethOS' }] })),
     'open-domain': (a) => {
       s.opened.push({ domain: a.domain, agent: a.agent, keyed: keyed(a) })
-      if (keyed(a)) { s.working[String(a.domainRef)] = String(a.agent); return ok({ status: 'moved', domain: { id: 'dom-methos', name: 'MethOS' }, agentNode: { id: a.agent, name: 'Other seat' } }) }
+      if (keyed(a)) { s.working[String(a.domainRef)] = String(a.agent); return ok({ status: 'moved', domain: s.noDomainId ? { name: 'MethOS' } : { id: 'dom-methos', name: 'MethOS' }, agentNode: { id: a.agent, name: 'Other seat' } }) }
       if (!a.agent) return refuse({ status: 'error', code: 'seat_unavailable', message: "The connection's default agent node is not available." })
       const k = `kss_rb${s.minted.length + 1}X`; s.minted.push(k); s.working[k] = String(a.agent)
-      return ok({ status: 'approved', domain: { id: 'dom-methos', name: 'MethOS' }, ...(s.noAgentNode || s.openNoSeat ? {} : { agentNode: { id: a.agent, name: 'Cloud Development C1' } }), sessionKey: k })
+      return ok({ status: 'approved', domain: s.noDomainId ? { name: 'MethOS' } : { id: 'dom-methos', name: 'MethOS' }, ...(s.noAgentNode || s.openNoSeat ? {} : { agentNode: { id: a.agent, name: 'Cloud Development C1' } }), sessionKey: k })
     },
     'get-node': (a) => gate(a, { name: `name-${a.nodeId}` }),
     'get-briefing': (a) => (s.briefingFails ? refuse({ status: 'error', code: 'briefing_unavailable', message: 'The briefing is not available.' }) : gate(a, { status: 'ok', instructions: [{ type: 'instruction-persona', source: 'node', text: 'PERSONA' }] })),
@@ -126,5 +126,34 @@ describe('the seat is kept on a re-bind (bug #6166)', () => {
     const st = await statusOf($)
     expect(st.bindProblem).toBe('seat_unavailable')
     expect(JSON.stringify(st.problems)).toContain('the open-domain call carried no agent id')
+  })
+
+  test('RB5: the key expires, `probe reload`, no seat known: the briefing load sends no open-domain and says so (0.27.24)', AUTO, async ($, on) => {
+    const s = newSrv({ briefingFails: true, noAgentNode: true })
+    const w = mk(on, s)
+    await start($)
+    await agentOpens($)
+    s.minted.length = 0   // the session key expires
+    const before = s.opened.length
+    await probe($, 'reload')
+    expect(s.opened.length).toBe(before)   // no bare open-domain from the load either
+    const st = await statusOf($)
+    expect(st.bindProblem).toBeNull()
+    const text = JSON.stringify(st.problems)
+    expect(text).toContain('knows no seat this session worked as in methos')
+    expect(text).not.toContain('could not start as its seat')
+    expect(logOf(w)).toContain('load not sent: no seat was known for methos')
+  })
+
+  test('RB6: a moved answer with no domain id saves no seat (never filed under a guessed domain) (0.27.24)', AUTO, async ($, on) => {
+    const s = newSrv()
+    const w = mk(on, s)
+    await start($)
+    await agentOpens($)
+    expect(JSON.parse(w.files.get(REC)!).agent).toBe(SEAT)
+    s.noDomainId = true
+    await $.tool.call({ tool: `${P}open-domain`, domain: 'dom-methos', agent: OTHER })   // moved, the answer names the seat but no domain id
+    expect(s.opened.at(-1)).toEqual({ domain: 'dom-methos', agent: OTHER, keyed: true })
+    expect(JSON.parse(w.files.get(REC)!).agent).toBe(SEAT)   // unchanged: nothing was filed
   })
 })

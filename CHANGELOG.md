@@ -2,6 +2,11 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.27.24 (16.12.2026)
+- THE BRIEFING LOAD NEVER OPENS A DOMAIN WITHOUT AN AGENT AFTER A KEY (bug #6166, review follow-up). When the held session key was refused in the briefing load (`probe reload`, a prompt, a heartbeat) and no seat was known (none saved, none chosen, no seat setting file), the load still sent a bare `open-domain`. It now applies the rule of the re-bind: nothing is sent, the log has `load not sent: no seat was known for <domain>`, and `status` carries the "knows no seat" text of 0.27.23.
+- THE SEAT OF AN ANSWER IS NEVER FILED UNDER A GUESSED DOMAIN. An approved or moved `open-domain` answer without a domain id saved the seat under the session's current domain; it now saves nothing.
+- Tests: RB5 and RB6 in seat-kept-on-rebind.test.ts (each red without its change).
+
 ## 0.27.23 (16.12.2026)
 - THE SEAT IS KEPT WHEN THE BRIEFING LOAD FAILS (bug #6166). After the 24 h session-key expiry a re-bind opened the domain WITHOUT an agent: the briefing load stopped before the seat was saved (host state and session record), so no seat was found, the server fell back to the connection's default seat, answered `seat_unavailable`, and the plugin blocked every later re-bind and rewrote all calls to the seat-problem text. Now the seat is saved (module, host state, session record `agent`) as soon as it is known: from the approved or moved `open-domain` answer of the agent's own call, and in the briefing load right after the seat is resolved, before `get-node` and `get-briefing`. A failing briefing never drops the seat.
 - A RE-BIND NEVER SENDS A BARE `open-domain` FOR A SESSION THAT HELD A KEY. It sends the saved seat. With no seat known (none saved, none in the record, none in the briefing cache) it sends nothing, logs `re-bind not sent: no seat was known for <domain>`, and `status` says "The session key could not be renewed: the plugin knows no seat this session worked as in <domain> (none was saved) ..." instead of a seat_unavailable block. A session that never held a key still opens its domain with the domain's default seat.
