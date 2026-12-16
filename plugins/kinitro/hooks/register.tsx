@@ -71,7 +71,7 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.23'
+const VERSION = '0.27.24'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -370,7 +370,8 @@ async function keepSeatOfAnswer($: any, text: string) {
     keySeatId = id
     if (a.agentNode.name) seatName = String(a.agentNode.name)
     const domId = a?.domain?.id ? String(a.domain.id) : undefined
-    const slug = domId ? ((await mcp($, 'list-domains', {}))?.domains ?? []).find((x: any) => String(x.id) === domId)?.slug : domainRef
+    if (!domId) return   // 0.27.24 (#6166): an answer without a domain id files the seat under no domain (never under a guessed one)
+    const slug = ((await mcp($, 'list-domains', {}))?.domains ?? []).find((x: any) => String(x.id) === domId)?.slug
     if (slug) await keepSeatBound($, String(slug), id)
   } catch (err: any) { await log($, `seat of the open-domain answer not kept: ${String(err?.message ?? err).slice(0, 120)}`) }
 }
@@ -2124,7 +2125,14 @@ async function loadBriefing($: any) {
         try { await update($, approvedA, () => approved.map((x: any) => ({ slug: String(x.slug), name: String(x.name) }))); await update($, chooserA, () => true); await update($, currentA, () => null) } catch { /* ignore */ }
         throw new Error(needsDomain)
       }
-      const keep = (await seatWishFor($, slug)) ? undefined : await recoverySeat($, slug)   // 0.27.12: a session that held a seat here re-opens as that seat; a first open has none. 0.27.15 (review L1): an explicit seat choice wins
+      const wished = !!(await seatWishFor($, slug))
+      const keep = wished ? undefined : await recoverySeat($, slug)   // 0.27.12: a session that held a seat here re-opens as that seat; a first open has none. 0.27.15 (review L1): an explicit seat choice wins
+      // 0.27.24 (#6166): the same guard as rebindOnce: after a key was held, no open-domain without an agent (no saved seat, no seat choice, no seat setting file)
+      if (!keep && !wished && keyEverHeldBefore && !(await seatAgent($))) {
+        recovery = { at: Date.now(), ok: false, renewed: recovery?.renewed ?? 0, code: 'other', reason: NO_SEAT_KNOWN(slug) }
+        await log($, `load not sent: no seat was known for ${slug}; open-domain without an agent id is never sent for a session that held a key`)
+        throw new Error(NO_SEAT_KNOWN(slug))
+      }
       const d = await openSession($, { slug, ...(keep ? { agent: keep } : {}) })
       if (keep && !keyEverHeldBefore && (await heldKey($))) await log($, `reopened ${slug} as the seat ${seatName ?? keep}, without a person (no session key was held)`)   // 0.27.15
       await owned(slug)
