@@ -11,7 +11,7 @@ const COACH = 'c0ac0000-0000-4000-8000-000000000001'      // the default seat of
 const ANALYST = 'a7a10000-0000-4000-8000-000000000002'
 const RETIRED = 'dead0000-0000-4000-8000-000000000003'    // not listed by list-agents; refused as agent_not_allowed
 const SEATS = [{ id: COACH, name: 'Coach' }, { id: ANALYST, name: 'Analyst' }]
-const SEAT_PROBLEM = 'This session could not start as its seat in beta: kinitro.ai does not accept that agent node there (retired, removed or not a member).'
+const SEAT_PROBLEM = 'This session could not start as its seat in beta: kinitro.ai does not accept that agent node there (retired, removed or not a member). The open-domain call carried that agent id.'
 const SEAT_FIX = 'Tell me which seat to work as (/kinitro <domain> <seat>), or put the right agent node id in ~/.kinitro-ai/agent and run /kinitro refresh.'
 const KEY_LOST = (why: string) => `The session key was lost and could not be renewed (${why}).`
 
