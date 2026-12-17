@@ -27,7 +27,7 @@ function server(s: Srv): Record<string, (a: Record<string, unknown>) => unknown>
     'open-domain': (a) => { s.connectorCalls.push('open-domain'); return ok({ status: 'approved', sessionKey: 'kss_' + 'N'.repeat(43), domain: { id: DOM }, agentNode: { id: SEAT }, a }) },
     'current-seat': () => { s.connectorCalls.push('current-seat'); return ok({ approved: [] }) },
     'list-domains': () => { s.connectorCalls.push('list-domains'); return ok({ domains: [] }) },
-    'get-briefing': (a) => (keyed(a) ? ok({ status: 'ok', agentNodeId: SEAT, domain: { id: DOM, path: '. > Projects > MethOS', name: 'MethOS' }, agentNode: { id: SEAT, path: '. > Projects > MethOS > Dev', name: 'Development D1' }, instructions: [{ type: 'instruction-persona', source: 'node', text: 'PERSONA OF D1' }, { type: 'instruction-standing', source: 'node', text: 'STANDING OF D1' }] }) : refused()),
+    'get-briefing': (a) => (keyed(a) ? ok({ status: 'ok', agentNodeId: SEAT, domain: { id: DOM, path: '. > Projects > MethOS', name: 'MethOS' }, agentNode: { id: SEAT, path: '. > Projects > MethOS > Dev', name: 'Development D1' }, text: a.moment === 'turn' ? 'TURN OF D1' : 'PERSONA OF D1 STANDING OF D1' }) : refused()),
     'get-node-config': (a) => (keyed(a) ? ok({ node: a.node, effective: s.mirror === undefined ? {} : { chatMirror: s.mirror } }) : refused()),
   }
   for (const v of VERBS) if (!verbs[v]) verbs[v] = (a) => (keyed(a) ? ok({ status: 'ok' }) : refused())

@@ -25,7 +25,7 @@ You do not need to learn these terms to work with an agent. The agent coaches yo
 
 ## The four instruction layers
 
-All instruction texts live in kinitro.ai and the domain owner can edit them. The plugin does not contain any of them. It only decides **when** a section is handed to the agent.
+All instruction texts live in kinitro.ai and the domain owner can edit them. The plugin does not contain any of them. It only decides **when** the text of a moment (start, after a compaction, every turn) is handed to the agent.
 
 | Layer | Applies to | Where it lives | Example content |
 |---|---|---|---|
@@ -37,11 +37,10 @@ All instruction texts live in kinitro.ai and the domain owner can edit them. The
 How the plugin merges them:
 
 - The server composes every type (the AIAgent's text first, then the agent node's; the agent node's persona replaces the AIAgent's) and expands the Agent 101 include; the plugin injects the result as given.
-- The agent's own instructions are added to the matching sections under the heading **Agent-specific**.
-- The agent's persona **replaces** the general persona, if the agent has one.
+- The agent's own instructions are added to the matching part of each moment's text under the heading **Agent-specific**; the agent's persona **replaces** the general persona, if the agent has one. This happens on the server, not in the plugin.
 - The domain layer is not injected. The agent reads the domain purpose and Index itself.
 
-The section names and the matching agent instruction types are listed in the [plugin reference](plugin-reference.md#what-must-be-configured-in-kinitroai).
+The moments and what the plugin does with each text are in the [plugin reference](plugin-reference.md#moment-texts).
 
 ## How agents work
 
@@ -64,24 +63,19 @@ The general briefing asks every kinitro.ai agent to work by these principles. Yo
 ```
  START                 first prompt of the session
    |                   plugin loads the briefing (from cache while the connector connects)
-   |                   -> Persona + Working rules (first-message context block)
-   |                   -> Session start
+   |                   -> the start text
    v
  TURNS                 every prompt
-   |                   -> marker line + Every turn
+   |                   -> marker line + the turn text
    |                   end of every turn: prompt + answer written into the agent's chat
    v
- CHECKPOINT            context window reaches 70 %, then every +5 points
-   |                   -> Context nearly full (your briefing says what to do, for example to secure results)
-   v
  COMPACTION            Claude summarizes the conversation (at about 80 %)
-   |                   -> Compaction instruction goes to the summarizer
    v
  AFTER COMPACTION      first prompt after the summary
-                       -> Persona + Working rules again, After compaction
+                       -> the compacted text
                        back to TURNS
 ```
 
-Why this matters: a long conversation outgrows the model's context window. At the checkpoint the agent is told in time, so it can secure what must survive in kinitro.ai. After compaction it gets its persona and rules again, plus the After compaction instructions. Nothing important should depend on the conversation alone.
+Why this matters: a long conversation outgrows the model's context window. After a compaction the agent gets the compacted text, which says what to read and do again. Nothing important should depend on the conversation alone.
 
 The chat mirror is for you and your team: your prompts and the agent's answers appear in the agent's chat. It costs no model tokens. Details are in the [plugin reference](plugin-reference.md).

@@ -41,7 +41,7 @@ function keyedServer(srv: Srv): Record<string, (a: Record<string, unknown>) => u
       return ok({ status: 'approved', domain: slugOf(String(a.domain)), slug: slugOf(String(a.domain)), sessionKey: k, sessionKeyMessage: 'Keep sessionKey for this session only and pass it as domainRef on every call.', openDomains: [] })
     },
     'get-node': (a) => gate(a, () => ok({ code: `code-${a.nodeId}`, name: `name-${a.nodeId}` })),
-    'get-briefing': (a) => gate(a, () => ok({ status: 'ok', instructions: [{ type: 'instruction-persona', source: 'node', text: 'PERSONA' }, { type: 'instruction-standing', source: 'node', text: 'RULES' }] })),
+    'get-briefing': (a) => gate(a, () => ok({ status: 'ok', text: a.moment === 'turn' ? 'TURN' : 'PERSONA' })),
   }
   for (const v of ['load-node-content', 'mirror-messaging', 'read-chat-tail', 'search-memory', 'find-nodes', 'list-ui-comments', 'open-page', 'list-nodes']) verbs[v] = (a) => gate(a, () => ok({ status: 'ok' }))
   return verbs
@@ -117,7 +117,7 @@ describe('session key', () => {
     expect(srv.minted).toHaveLength(1)
     expect(noKeyInFiles(w)).toEqual([])
     expect(await probe($, 'status')).not.toContain('kss_')
-    expect(r).toContain('[kinitro 0.27.24]')   // 0.26.0 (P5): no environment in the Prod marker
+    expect(r).toContain('[kinitro 0.27.25]')   // 0.26.0 (P5): no environment in the Prod marker
     expect(r).not.toContain('kss_')
     expect(r).not.toContain("pass domainRef:'beta'")
   })

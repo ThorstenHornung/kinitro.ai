@@ -2,7 +2,7 @@
 
 <p align="center"><strong>The agentic collaboration and solution platform.</strong></p>
 
-<p align="center">Beta 0.8 · plugin <code>kinitro</code> 0.27.24 · <code>kinitro-cloud</code> 0.27.5</p>
+<p align="center">Beta 0.8 · plugin <code>kinitro</code> 0.27.25 · <code>kinitro-cloud</code> 0.27.5</p>
 
 ---
 
@@ -24,7 +24,7 @@ kinitro.ai is an AI-native workspace for teams that work with AI agents. Each te
 
 | Path | What it is |
 |---|---|
-| `plugins/kinitro/` | The plugin `kinitro` (version 0.27.24) for Claude Code on your own machine (terminal, desktop Code tab, IDE) and in Claude Code cloud sessions. It briefs your agent from kinitro.ai, mirrors each conversation turn into your domain and wakes the session when a message arrives in the agent's chat. |
+| `plugins/kinitro/` | The plugin `kinitro` (version 0.27.25) for Claude Code on your own machine (terminal, desktop Code tab, IDE) and in Claude Code cloud sessions. It briefs your agent from kinitro.ai, mirrors each conversation turn into your domain and wakes the session when a message arrives in the agent's chat. |
 | `plugins/kinitro-cloud/` | The lighter plugin `kinitro-cloud` (version 0.27.5) for chat sessions, where `kinitro` cannot run because its hooks module is not supported: claude.ai and Cowork chats. In a Claude Code session, cloud sessions included, it stays silent. It briefs your agent with the seat's instructions; it does not mirror the chat and cannot wake a session. |
 
 ### Which plugin to install
@@ -85,17 +85,14 @@ It runs `claude plugin marketplace update kinitro-ai` and then `claude plugin up
 
 ## How the plugin briefs your agent
 
-All instruction texts live in kinitro.ai and are edited by the domain owner. The plugin only decides **when** each section is handed to the agent.
+All instruction texts live in kinitro.ai and are edited by the domain owner. kinitro.ai composes one text per moment (`get-briefing` with moment `start`, `compacted` or `turn`); the plugin only decides **when** each text is handed to the agent, and hands it over unchanged.
 
 | Moment | What is injected |
 |---|---|
-| First message of a conversation, and again after each compaction | Persona and Working rules |
-| First prompt of a session | Session start |
-| Every prompt | A one-line marker, the Every turn section as one rule line of at most 300 characters, and the todos that changed since the last prompt; at the first turn, after a compaction and after a domain choice also one memory block (the todos in full, the notes by rank, within 3,500 characters) and the last 5 turns of the agent's chat |
+| First prompt of a session (and after `/kinitro refresh` or a domain choice) | The start text |
+| First prompt after a compaction | The compacted text |
+| Every prompt | A one-line marker, the turn text, and the todos that changed since the last prompt; at the first turn, after a compaction and after a domain choice also one memory block (the todos in full, the notes by rank, within 3,500 characters) and the last 5 turns of the agent's chat |
 | First prompt, after a compaction and after a domain choice | One memory block headed "Your kinitro memory": the agent's todos in full and its notes by rank, within 3,500 characters (see the Every prompt row) |
-| Context window reaches 70 % (and again every 5 points more) | Context nearly full |
-| First prompt after a compaction | After compaction |
-| While Claude compacts the conversation | Compaction instruction (goes to the summarizer) |
 | End of every turn | Your prompt and the agent's final answer are written into the agent's chat in kinitro.ai |
 
 Details: [How it works](docs/how-it-works.md) and [Plugin reference](docs/plugin-reference.md).

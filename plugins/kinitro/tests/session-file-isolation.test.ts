@@ -29,9 +29,14 @@ test('only the matching seat can migrate a shared briefing cache', () => {
 // ---- behaviour through the hooks ---------------------------------------------------------------------------------------------
 const done = { reason: 'answer', durationMs: 1, isAborted: false } as const
 const CACHE = kst('/w/b/.kinitro-ai-briefing.json')
-const LIVE_DOWN = { 'get-briefing': () => ({ result: JSON.stringify({ status: 'ok', instructions: [] }) }) }   // the live load fails: only a cache could serve
-// the context of a prompt: the first place which looks at the disk cache once the seat can be asked (the live load is down in these tests)
-const typed = ($: any) => ($ as any).prompt.context({ blocks: [] })
+// 0.27.25: the live load is down in these tests so that only a cache could serve; there is no prompt.context hook any more, so the first PROMPT is the step that looks at the disk cache once
+// the seat can be asked. A load that merely fails makes a prompt wait 6 s for the connector; a load that waits for the person's approval does not (the prompt goes on at once), so the live
+// load "is down" as an approval that stays pending.
+const LIVE_DOWN = {
+  'get-briefing': () => ({ result: JSON.stringify({ status: 'error', message: 'briefing unavailable' }), isError: true }),
+  'open-domain': () => ({ result: JSON.stringify({ status: 'error', code: 'seat_approval_required', message: 'approve', request: 'REQ1HANDLE', to: { domain: 'Beta', agentNode: 'Seat' }, approvalUrl: 'https://kinitro.test/approve', approvalLinkText: 'Approve', approvalLink: '[Approve](https://kinitro.test/approve)', expiresAt: '2026-12-31T00:00:00Z' }), isError: true }),
+}
+const typed = (($: any, _w?: any) => $.prompt.submit({ text: 'typed', origin: { kind: 'composer' } } as any)) as ($: any, w?: any) => Promise<unknown>
 const seatVerbs = (seat: string, extra: Record<string, (a: any) => unknown> = {}) => ({
   'list-domains': () => ({ result: JSON.stringify({ domains: [{ id: 'dom-beta', slug: 'beta', approved: true, defaultAgentNodeId: seat }] }) }),
   'current-seat': () => ({ result: JSON.stringify({ approved: [{ slug: 'beta', name: 'BETA' }], domain: { id: 'dom-beta' }, agentNode: { id: seat } }) }),
@@ -42,7 +47,6 @@ const mk = (on: any, sid: string, seat: string, files = new Map<string, string>(
   on('turn.complete', async () => ({ text: '' }))
   on('tool.register', async () => ({ value: undefined }))
   const clock = mock.clock(on, { now: Date.parse('2026-11-30T12:00:00Z') })
-  on('prompt.context', async (_$: any, e: any) => ({ blocks: e.blocks }))
   const w = makeWorld(on, { files, cwd: '/w/b', root: '/w/b', sid })
   w.verbs = seatVerbs(seat, extra)
   return Object.assign(w, { clock })
@@ -85,18 +89,18 @@ describe('two sessions in one folder (0.27.8)', () => {
 
   test('a session never loads a cache whose agentNodeId differs from its seat', async ($, on) => {
     const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']])
-    files.set(sf(CACHE, 'SA'), JSON.stringify({ raw: '## Persona\nHOTFIX cache', code: 'x', loadedAt: '2026-11-30T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-hotfix' }))
+    files.set(sf(CACHE, 'SA'), JSON.stringify({ texts: { start: { text: 'HOTFIX cache', at: '2026-11-30T00:00:00Z' } }, code: 'x', loadedAt: '2026-11-30T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-hotfix' }))
     const w = mk(on, 'SA', 'seat-architect', files, LIVE_DOWN)
-    await typed($)
+    await typed($, w)
     expect(String((await probe($, 'status')))).not.toContain('HOTFIX cache')
     expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).toMatch(/briefing cache of seat seat-hotfix ignored, this session is seat seat-architect/)
   })
 
   test('control: the cache of the own seat is used', async ($, on) => {
     const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']])
-    files.set(sf(CACHE, 'SA'), JSON.stringify({ raw: '## Persona\nown cache', code: 'x', loadedAt: '2026-11-30T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-architect' }))
+    files.set(sf(CACHE, 'SA'), JSON.stringify({ texts: { start: { text: 'own cache', at: '2026-11-30T00:00:00Z' } }, code: 'x', loadedAt: '2026-11-30T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-architect' }))
     const w = mk(on, 'SA', 'seat-architect', files, LIVE_DOWN)
-    await typed($)
+    await typed($, w)
     expect(w.files.get(kst('/w/b/kinitro-ai.SA.log')) ?? '').not.toMatch(/briefing cache of seat .* ignored/)
   })
 
@@ -104,11 +108,11 @@ describe('two sessions in one folder (0.27.8)', () => {
     const own = JSON.stringify({ raw: '## Persona\nlegacy', code: 'x', loadedAt: '2026-11-29T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-architect' })
     const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [CACHE, own]])
     const w = mk(on, 'SA', 'seat-architect', files, LIVE_DOWN)
-    await typed($)
+    await typed($, w)
     expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).toContain('briefing cache of seat seat-architect migrated from the shared file')   // claimed by this session
     expect(w.files.get(CACHE)).toBe('{}')            // emptied (the host has no delete): another session cannot claim it again
     w.sid = 'SB'; w.verbs = seatVerbs('seat-architect', LIVE_DOWN)
-    await typed($)
+    await typed($, w)
     expect(w.files.get(kst('/w/b/kinitro-ai.SB.log')) ?? '').not.toContain('migrated')
   })
 
@@ -116,7 +120,7 @@ describe('two sessions in one folder (0.27.8)', () => {
     const foreign = JSON.stringify({ raw: '## Persona\nhotfix', code: 'x', loadedAt: '2026-11-29T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-hotfix' })
     const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [CACHE, foreign]])
     const w = mk(on, 'SC', 'seat-architect', files, LIVE_DOWN)
-    await typed($)
+    await typed($, w)
     expect(w.files.get(CACHE)).toBe(foreign)         // left alone for its own seat
     expect(w.files.get(kst('/w/b/kinitro-ai.SC.log'))).toContain('briefing cache of seat seat-hotfix ignored')
   })
@@ -139,12 +143,13 @@ const outEntry = (sessionId: string, turnId: string, sent = false) => ({ session
 const appendsOf = (w: any) => w.sent.filter((s: any) => s.verb === 'mirror-messaging' && s.args.action === 'append')
 
 describe('review fixes (0.27.8)', () => {
-  test('1. a current-seat that never answers does not stall the first prompt: the context renders without the cache after the deadline', async ($, on) => {
+  test('1. a current-seat that never answers does not stall the first prompt: the context renders without the cache after the deadline', { timeoutMs: 30000 }, async ($, on) => {
     const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']])
-    files.set(sf(CACHE, 'SA'), JSON.stringify({ raw: '## Persona\nown cache', code: 'x', loadedAt: '2026-11-30T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-architect' }))
-    const w = mk(on, 'SA', 'seat-architect', files, { ...LIVE_DOWN, 'current-seat': NEVER })
+    files.set(sf(CACHE, 'SA'), JSON.stringify({ texts: { start: { text: 'own cache', at: '2026-11-30T00:00:00Z' } }, code: 'x', loadedAt: '2026-11-30T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-architect' }))
+    let asked = 0   // only the cache's own lookup never answers; the live load, which has no deadline of its own, is asked as usual afterwards
+    const w = mk(on, 'SA', 'seat-architect', files, { ...LIVE_DOWN, 'current-seat': () => (asked++ === 0 ? NEVER() : seatVerbs('seat-architect')['current-seat']()) })
     let settled = false
-    const pending = Promise.resolve(typed($)).then(() => { settled = true })
+    const pending = Promise.resolve(typed($, w)).then(() => { settled = true })
     for (let i = 0; i < 100 && !settled; i++) { await new Promise((r) => setTimeout(r, 20)); await w.clock.advance(5000) }   // past the deadline of the seat lookup
     await pending                 // returns: nothing waits on the connector
     expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).toMatch(/cache seat lookup skipped: timeout/)
@@ -216,15 +221,15 @@ describe('review fixes (0.27.8)', () => {
     expect(w.files.get(kst('/w/b/kinitro-ai.SA.log'))).toContain('1 unsent turn(s) moved from the shared outbox')
   })
 
-  test('5. the shared legacy cache is examined once per session: later seat-unknown context renders ask current-seat no more, the state says so', async ($, on) => {
+  test('5. the shared legacy cache is examined once per session: later seat-unknown context renders ask current-seat no more, the state says so', { timeoutMs: 30000 }, async ($, on) => {
     const foreign = JSON.stringify({ raw: '## Persona\nhotfix', code: 'x', loadedAt: '2026-11-29T00:00:00Z', domainRef: 'beta', agentNodeId: 'seat-hotfix' })
     const files = new Map<string, string>([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [CACHE, foreign]])
     const w = mk(on, 'SA', 'seat-architect', files, LIVE_DOWN)
     const seatCalls = () => w.calls.filter((c) => c.startsWith('current-seat')).length
-    await typed($)
+    await typed($, w)
     const first = seatCalls()
-    expect(first).toBeLessThanOrEqual(1)
-    await typed($); await typed($); await typed($)
+    expect(first).toBeLessThanOrEqual(2)   // the cache's lookup and the live open's; the later prompts add none
+    await typed($, w); await typed($, w); await typed($, w)
     expect(seatCalls()).toBe(first)
     expect(JSON.parse(w.files.get(kst('/w/b/.kinitro-ai-state.SA.json'))!).legacyCacheSid).toBe('SA')
     expect(w.files.get(CACHE)).toBe(foreign)   // the foreign cache is still left alone

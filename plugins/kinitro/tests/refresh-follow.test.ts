@@ -46,11 +46,10 @@ describe('refresh (P9)', () => {
     expect(gb[gb.length - 1]!.args.moment).toBe('start')
     setTurns(2); await submit($)
     expect(seen[2]).toContain('This refreshed briefing supersedes the earlier one in this session.')
-    expect(seen[2]).toContain('instruction-persona of')
-    expect(seen[2]).toContain('instruction-coldstart of')
+    expect(seen[2]).toContain('start-text of')
     setTurns(3); await submit($)
     expect(seen[3]).not.toContain('supersedes')
-    expect(seen[3]).not.toContain('instruction-persona of')
+    expect(seen[3]).not.toContain('start-text of')
   })
 })
 

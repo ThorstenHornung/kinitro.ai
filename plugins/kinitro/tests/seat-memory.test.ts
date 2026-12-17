@@ -1,10 +1,10 @@
 import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
-import { memoryStartBlock, rankNotes, ruleLine } from '../hooks/register'
+import { memoryStartBlock, rankNotes } from '../hooks/register'
 import { makeWorld, probe, sf, kst } from './world'
 
 // 0.27.0 (item 4.2.1-4316, D-MEMPUSH): one memory for every attached session. The kinitro memory comes ONCE per context (start, compaction, domain choice) as one block
-// ranked by the open work; every other prompt carries the rule line and the todo changes only; a failed read is tried again; the plugin names no node by code (R11).
+// ranked by the open work; every other prompt carries the turn text of get-briefing (0.27.25: injected whole, unchanged) and the todo changes only; a failed read is tried again; the plugin names no node by code (R11).
 // Fixtures are in the form the 4.2.1-4455 writer emits (AgentMemorySetService.cs:2240-2276, premise 18).
 const NOW = Date.UTC(2026, 10, 12, 10, 0)   // 12.11.2026 10:00 UTC
 const DAY = 24 * 3600 * 1000
@@ -20,13 +20,7 @@ const body = (todos: { text: string; daysAgo?: number; item?: number; parked?: b
 const noteLine = (daysAgo: number, k: number, text: string, marks = '') => `- (${stamp(daysAgo)}) [#n${k}] ${text}${marks}`
 const sized = (label: string, len: number) => label + ' ' + 'z'.repeat(Math.max(0, len - label.length - 1))
 
-type Cfg = { todo?: () => string; notes?: () => string; topics?: number; turns?: { n: number }; instructions?: any[]; sid?: string }
-const INSTR = (turn: string) => [
-  { type: 'instruction-persona', source: 'node', text: 'PERSONA-TEXT' },
-  { type: 'instruction-standing', source: 'aiagent', text: 'RULES-TEXT' },
-  { type: 'instruction-preturn-continue', source: 'aiagent', text: turn },
-  { type: 'instruction-postcompaction', source: 'aiagent', text: 'AFTER-TEXT' },
-]
+type Cfg = { todo?: () => string; notes?: () => string; topics?: number; turns?: { n: number }; turnText?: string; sid?: string }
 // the world: the seat's own sets are read with NO node (R11); an empty set answers status not_found
 const mk = (on: any, cfg: Cfg = {}) => {
   const seen: string[] = []
@@ -39,7 +33,7 @@ const mk = (on: any, cfg: Cfg = {}) => {
   const w = makeWorld(on, {
     files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: cfg.sid ?? 'S7',
     verbs: {
-      'get-briefing': () => ({ result: JSON.stringify({ status: 'ok', instructions: cfg.instructions ?? INSTR('TURN-TEXT') }) }),
+      'get-briefing': (a: any) => ({ result: JSON.stringify({ status: 'ok', moment: a.moment, text: a.moment === 'turn' ? cfg.turnText ?? 'TURN-TEXT' : `${a.moment}-TEXT` }) }),
       'search-memory': () => ({ result: JSON.stringify({ topics: Array.from({ length: cfg.topics ?? 0 }, (_, i) => ({ topic: `t${i}`, entryCount: 1 })) }) }),
       'load-node-content': (a: any) => {
         const kind = a.contentTypeCode === 'memory-instruction' ? 'todo' : 'notes'
@@ -108,12 +102,10 @@ describe('K1 first prompt: one memory block', () => {
   })
 })
 
-describe('K2 the other prompts: the rule line and nothing else', () => {
-  test('second prompt without a change: no todo text, no push line, the rule line; an "Every turn" section of 7000 chars is cut at a line end with the shortened note and the cut is logged once', async ($, on) => {
+describe('K2 the other prompts: the turn text and nothing else', () => {
+  test('second prompt without a change: no todo text, no push line; the turn text of 7000 chars goes in whole and unchanged (0.27.25: no cut, no heading)', async ($, on) => {
     const long = Array.from({ length: 70 }, (_, i) => `- rule ${i}: ${'R'.repeat(90)}`).join('\n')   // 70 lines, about 7000 chars
-    const kept = long.slice(0, long.lastIndexOf('\n', 6000))
-    const note = `(every-turn block shortened: ${kept.length} of ${long.length} characters; ask get-briefing)`
-    const { seen, turns, w } = mk(on, { todo: () => body([{ text: 'remember me', item: 1 }]), instructions: INSTR(long) })
+    const { seen, turns } = mk(on, { todo: () => body([{ text: 'remember me', item: 1 }]), turnText: long })
     await probe($, 'reload')
     await $.prompt.submit({ text: 'one' } as any)
     await submit($, turns, 1)
@@ -121,22 +113,11 @@ describe('K2 the other prompts: the rule line and nothing else', () => {
     expect(seen[1]).not.toContain('remember me')
     expect(seen[1]).not.toContain('Your kinitro memory')
     expect(seen[1]).not.toContain('Update your todos now')
-    expect(seen[1]).toContain(`Every turn:\n${kept}\n${note}`)
-    expect(seen[1]).not.toContain('- rule 69:')
-    expect(seen[0]).toContain(`Every turn:\n${kept}\n${note}`)
-    const cuts = (w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').split('\n').filter((l) => l.includes(`rule line cut from ${long.length}`))
-    expect(cuts).toHaveLength(1)
-  })
-  test('the rule line function: a block up to the cap goes in whole (a sentence over 300 chars too); a longer one is cut at a line end and says so', () => {
-    expect(ruleLine('short rule')).toEqual({ text: 'short rule' })
-    const sentence = 'With the PO in conversation: discuss and decide; ' + 'x'.repeat(300)
-    expect(ruleLine(sentence)).toEqual({ text: sentence })
-    const lines = Array.from({ length: 200 }, (_, i) => `- line ${i} ${'y'.repeat(40)}`).join('\n')
-    const r = ruleLine(lines)
-    expect(r.cutFrom).toBe(lines.length)
-    expect(r.text).toMatch(/\n\(every-turn block shortened: \d+ of \d+ characters; ask get-briefing\)$/)
-    expect(r.text.split('\n').slice(0, -1).every((l) => /^- line \d+ y{40}$/.test(l))).toBe(true)   // only whole lines
-    expect(ruleLine('z'.repeat(7000)).text).toContain('shortened: 6000 of 7000')   // no line end: cut at the cap
+    expect(seen[1]).toContain(long)
+    expect(seen[1]).toContain('- rule 69:')
+    expect(seen[1]).not.toContain('shortened')
+    expect(seen[1]).not.toContain('Every turn')
+    expect(seen[0]).toContain(long)
   })
 })
 
@@ -297,6 +278,9 @@ describe('K7 the weekly review line', () => {
     await $.prompt.submit({ text: 'one' } as any)
     expect(seen[0]).toContain(REVIEW)
     expect(seen[0]!.split('\n').filter((l) => l.includes('(review due)')).length).toBe(4)
+    // 8 days of mock time fire the 60-second timer round 11,520 times; with the chat mirror on every round also reads the inbox, which took more than the 120 s of this test on a slower
+    // machine (red at the base sha 99d9013, measured 17.12.2026). The review line does not depend on the mirror: switched off, the rounds are cheap.
+    await probe($, 'mirror', { value: 'off' })
     await clock.advance(3 * DAY)
     await compact($)
     await submit($, turns, 2)
@@ -319,21 +303,21 @@ describe('K7 the weekly review line', () => {
 })
 
 describe('K8 /kinitro status', () => {
-  test('holds the memory: and rule line: lines; the old todo line is gone', async ($, on) => {
-    const { seen } = mk(on, { todo: () => body([{ text: 'a' }, { text: 'b' }]), notes: () => [noteLine(1, 1, 'n1'), noteLine(2, 2, 'n2'), noteLine(3, 3, 'n3')].join('\n'), instructions: INSTR('R'.repeat(6500)) })
+  test('holds the memory: and moment texts: lines; the old todo line is gone', async ($, on) => {
+    const { seen } = mk(on, { todo: () => body([{ text: 'a' }, { text: 'b' }]), notes: () => [noteLine(1, 1, 'n1'), noteLine(2, 2, 'n2'), noteLine(3, 3, 'n3')].join('\n'), turnText: 'R'.repeat(6500) })
     await probe($, 'reload')
     await $.prompt.submit({ text: 'one' } as any)
     expect(seen).toHaveLength(1)
     const d = JSON.parse(await probe($, 'status')).details.join('\n')
     expect(d).toMatch(/memory: delivered \d\d:\d\d \([\d,]+ chars, todos 2, notes 3 of 3\)/)
-    expect(d).toMatch(/rule line: [\d,]+ chars \(cut from 6,500\)/)
+    expect(d).toMatch(/moment texts: start [\d,]+ chars at \d\d:\d\d · compacted not received · turn 6,500 chars at \d\d:\d\d/)
     expect(d).not.toContain('todos: full text when the list changes')
   })
-  test('no rule line in the briefing: "rule line: 0 chars"; before the first prompt: "memory: not delivered yet"', async ($, on) => {
-    mk(on, { instructions: [{ type: 'instruction-persona', source: 'node', text: 'P' }] })
+  test('before the first prompt: no turn text yet and "memory: not delivered yet"', async ($, on) => {
+    mk(on, {})
     await probe($, 'reload')
     const d = JSON.parse(await probe($, 'status')).details.join('\n')
-    expect(d).toContain('rule line: 0 chars')
+    expect(d).toMatch(/moment texts: start [\d,]+ chars at \d\d:\d\d · compacted not received · turn not received/)
     expect(d).toContain('memory: not delivered yet')
   })
 })

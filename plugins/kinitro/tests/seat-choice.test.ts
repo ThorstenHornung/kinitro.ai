@@ -45,7 +45,7 @@ function server(srv: Srv): Record<string, (a: Record<string, unknown>) => unknow
       return ok(approvedAnswer(d, agent, { sessionKey: k }))
     },
     'get-node': (a) => gate(a, { code: `code-${a.nodeId}`, name: String(a.nodeId).startsWith('seat-') ? seatName(String(a.nodeId)) : `name-${a.nodeId}` }),
-    'get-briefing': (a) => gate(a, { status: 'ok', instructions: [{ type: 'instruction-persona', source: 'node', text: 'PERSONA' }, { type: 'instruction-standing', source: 'node', text: 'RULES' }] }),
+    'get-briefing': (a) => gate(a, { status: 'ok', text: a.moment === 'turn' ? 'TURN' : 'PERSONA' }),
     'open-page': (a) => gate(a, { url: 'https://methos.example/page' }),
     ...Object.fromEntries(['load-node-content', 'mirror-messaging', 'read-chat-tail', 'search-memory', 'find-nodes', 'list-ui-comments'].map((v) => [v, (a: Record<string, unknown>) => gate(a, { status: 'ok' })])),
   }

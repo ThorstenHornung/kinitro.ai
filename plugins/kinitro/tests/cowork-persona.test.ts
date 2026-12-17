@@ -2,9 +2,8 @@ import { describe, expect, mock } from 'claude-code/testing'
 import { test } from './kit'
 import { makeWorld, probe, kst } from './world'
 
-// 0.26.0 (item 4.2.1-4672 P3b): in Cowork (the cloud host) prompt.context and prompt.compose do NOT fire, so persona and working rules
-// must arrive through prompt.submit: at the start moment and after a compaction, with the same dedupe key (contextKeyA) that prompt.context
-// records, so no host gets them twice. A normal turn carries state only.
+// 0.27.25 (item 4.2.1-6166): there is only prompt.submit now (prompt.context and prompt.compose are gone), so every host, Cowork included, gets the
+// start text at the first prompt, the compacted text at the first prompt after a compaction, and the turn text at every prompt; none of them twice.
 const COWORK_ENV = { CLAUDE_CODE_ENTRYPOINT: 'remote_cowork', CLAUDE_CODE_SKIP_PLUGIN_MCP_SERVERS: '1' }
 const TOOLS = ['mcp__Kinitro__current-seat', 'mcp__Kinitro__list-domains', 'mcp__Kinitro__open-domain']
 const compact = ($: any) => $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'a', toolUses: [] }, { role: 'assistant', text: 'b', toolUses: [] }] })
@@ -20,8 +19,8 @@ const mk = (on: any, env: Record<string, string>, tools?: string[]) => {
   return { seen, ctx }
 }
 
-describe('persona and working rules in Cowork (P3b)', () => {
-  test('a Cowork-like world (no prompt.context events) gets persona and rules at the first prompt and after a compaction, not at a normal turn', async ($, on) => {
+describe('moment texts in Cowork', () => {
+  test('a Cowork-like world gets the start text at the first prompt and the compacted text after a compaction, the turn text at every prompt', async ($, on) => {
     const { seen, ctx } = mk(on, COWORK_ENV, TOOLS)
     await $.session.start({ isInteractive: false, surface: null, cwd: '/w/b' } as any).catch(() => undefined)
     await $.prompt.submit({ text: 'a', origin: { kind: 'composer' } } as any)
@@ -30,30 +29,30 @@ describe('persona and working rules in Cowork (P3b)', () => {
     await compact($)
     ctx.turns = 3; await $.prompt.submit({ text: 'd', origin: { kind: 'composer' } } as any)
     ctx.turns = 4; await $.prompt.submit({ text: 'e', origin: { kind: 'composer' } } as any)
-    expect(seen[0]).toContain('Persona (session start)')
-    expect(seen[0]).toContain('instruction-persona of')
-    expect(seen[0]).toContain('Working rules:')
-    expect(seen[1]).not.toContain('instruction-persona of')   // a normal turn: state only
-    expect(seen[2]).not.toContain('instruction-persona of')
-    expect(seen[3]).toContain('Persona (after compaction)')   // the compacted moment
-    expect(seen[3]).toContain('Working rules:')
-    expect(seen[4]).not.toContain('instruction-persona of')
+    expect(seen[0]).toContain('start-text of')
+    expect(seen[0]).toContain('turn-text of')
+    expect(seen[1]).not.toContain('start-text of')   // a normal turn: the turn text only
+    expect(seen[1]).toContain('turn-text of')
+    expect(seen[2]).not.toContain('start-text of')
+    expect(seen[3]).toContain('compacted-text of')   // the compacted moment, once
+    expect(seen[3]).not.toContain('start-text of')
+    expect(seen[4]).not.toContain('compacted-text of')
+    expect(seen[4]).not.toContain('start-text of')
     // the status line is the marker (no band surface in Cowork)
-    expect(seen[1]).toMatch(/^\[kinitro 0.27.24] .*mirror on · context /)
+    expect(seen[1]).toMatch(/^\[kinitro 0.27.25] .*mirror on · context /)
   })
 
-  test('no host gets them twice: where prompt.context fired and recorded the key, the first prompt does not repeat them; after a compaction the key is renewed once', async ($, on) => {
+  test('on a host that has no prompt.context or prompt.compose at all each text comes once: the start text at the first prompt, not again', async ($, on) => {
     const { seen, ctx } = mk(on, {}, undefined)
-    on('prompt.context', async (_$: any, e: any) => ({ blocks: e.blocks }))
     await probe($, 'reload')
-    const r: any = await ($ as any).prompt.context({ blocks: [] })
-    expect(r.blocks.some((b: any) => b.name === 'kinitroBriefing' && b.text.includes('instruction-persona of'))).toBe(true)
     await $.prompt.submit({ text: 'a', origin: { kind: 'composer' } } as any)
-    expect(seen[0]).not.toContain('instruction-persona of')   // the context block already carries it
+    ctx.turns = 1; await $.prompt.submit({ text: 'b', origin: { kind: 'composer' } } as any)
     await compact($)
-    ctx.turns = 2; await $.prompt.submit({ text: 'b', origin: { kind: 'composer' } } as any)
-    ctx.turns = 3; await $.prompt.submit({ text: 'c', origin: { kind: 'composer' } } as any)
-    expect(count(seen[1] ?? '', 'instruction-persona of')).toBe(1)
-    expect(seen[2]).not.toContain('instruction-persona of')
+    ctx.turns = 2; await $.prompt.submit({ text: 'c', origin: { kind: 'composer' } } as any)
+    ctx.turns = 3; await $.prompt.submit({ text: 'd', origin: { kind: 'composer' } } as any)
+    expect(count(seen[0] ?? '', 'start-text of')).toBe(1)
+    expect(seen[1]).not.toContain('start-text of')
+    expect(count(seen[2] ?? '', 'compacted-text of')).toBe(1)
+    expect(seen[3]).not.toContain('compacted-text of')
   })
 })

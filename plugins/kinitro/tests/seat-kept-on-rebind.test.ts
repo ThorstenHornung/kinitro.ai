@@ -33,7 +33,7 @@ function server(s: Srv): Record<string, (a: Record<string, unknown>) => unknown>
       return ok({ status: 'approved', domain: s.noDomainId ? { name: 'MethOS' } : { id: 'dom-methos', name: 'MethOS' }, ...(s.noAgentNode || s.openNoSeat ? {} : { agentNode: { id: a.agent, name: 'Cloud Development C1' } }), sessionKey: k })
     },
     'get-node': (a) => gate(a, { name: `name-${a.nodeId}` }),
-    'get-briefing': (a) => (s.briefingFails ? refuse({ status: 'error', code: 'briefing_unavailable', message: 'The briefing is not available.' }) : gate(a, { status: 'ok', instructions: [{ type: 'instruction-persona', source: 'node', text: 'PERSONA' }] })),
+    'get-briefing': (a) => (s.briefingFails ? refuse({ status: 'error', code: 'briefing_unavailable', message: 'The briefing is not available.' }) : gate(a, { status: 'ok', text: a.moment === 'turn' ? 'TURN' : 'PERSONA' })),
   }
   for (const v of VERBS) if (!verbs[v]) verbs[v] = (a) => gate(a, { status: 'ok' })
   return verbs

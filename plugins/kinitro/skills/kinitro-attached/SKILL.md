@@ -31,9 +31,9 @@ If the surface is unknown, ask the user one plain question ("Are you in the term
 
 | | Plugin mode | MCP-only mode |
 |---|---|---|
-| Briefing at session start | automatic | you call `get-briefing` (moment `start`) once after the domain is open |
-| Briefing each turn / after compaction | injected by the hooks automatically | not injected; after a compaction call `get-briefing` again |
-| Refresh in a running session | `/kinitro refresh` | call `get-briefing` again; only the server's start instructions change on a reconnect |
+| Briefing at session start | automatic: the start text of `get-briefing` is injected at the first prompt | you call `get-briefing` (moment `start`) once after the domain is open |
+| Briefing each turn / after compaction | injected by the hooks automatically: the turn text at every prompt, the compacted text after a compaction | not injected; call `get-briefing` with moment `turn` each turn and with moment `compacted` after a compaction |
+| Refresh in a running session | `/kinitro refresh` (reads the start text again) | call `get-briefing` again; only the server's start instructions change on a reconnect |
 | Chat mirror | the user's request and your reply, verbatim and automatic | only an agent-written summary of the user's request and your final reply, and only when the session says mirroring is on |
 | Session key | held by the plugin; you never pass `domainRef` | you hold it for this session, pass it as `domainRef` on every call, never show it |
 | Switching domain | `/kinitro <domain>` | call `open-domain` again with the new domain and your key |
@@ -134,7 +134,7 @@ Start with `/kinitro status` (plugin mode); it returns plain words and `problems
 | Plugin off in a background session | headless sessions are inert on purpose | call the `wake` tool with action `on` only if the task needs the briefing, todos or mirror; `off` to switch back |
 | Mirror not arriving | mirror off, signed out, wrong domain bound, or a server issue | `/kinitro status` (mirror, last error). `/kinitro mirror off` then `on`; if still failing, reopen the domain with `/kinitro <domain>` |
 | Mirror lands on the wrong seat | known server issue until a backend fix; the mirror picks a different seat than the bound one | Switch the mirror off and on, or reopen the domain; report it if it repeats |
-| Old instructions after a change in kinitro | briefing is cached until refresh | `/kinitro refresh`; MCP-only: call `get-briefing` again |
+| Old instructions after a change in kinitro | the start text is kept until refresh; the turn text is asked at every prompt | `/kinitro refresh`; MCP-only: call `get-briefing` again |
 | Tools refused with a pointer to "the plugin's own tools" | model used an account connector while the plugin's server is active | use the tool names the pointer names |
 | Update notice | newer plugin released | section 6 for the surface |
 

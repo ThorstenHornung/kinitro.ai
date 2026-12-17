@@ -49,7 +49,7 @@ function server(s: Srv): Record<string, (a: Record<string, unknown>) => unknown>
       return mint(String(a.agent ?? DEF))
     },
     'get-node': (a) => gate(a, { name: a.nodeId === 'dom-methos' ? 'MethOS' : a.nodeId === SEAT ? 'Seat A' : `n-${a.nodeId}` }),
-    'get-briefing': (a) => { const r = gate(a, { status: 'ok', instructions: [{ type: 'instruction-persona', source: 'node', text: 'PERSONA' }] }); return s.gate ? s.gate.then(() => r) : r },
+    'get-briefing': (a) => { const r = gate(a, { status: 'ok', text: a.moment === 'turn' ? 'TURN' : 'PERSONA' }); return s.gate ? s.gate.then(() => r) : r },
   }
   for (const v of VERBS) if (!verbs[v]) verbs[v] = (a) => gate(a, { status: 'ok' })
   return verbs

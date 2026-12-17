@@ -102,11 +102,11 @@ describe('persona label after a reload (D)', () => {
     on('session.compact', async (_$: any, e: any) => ({ messages: e.messages.slice(-1), tokensBefore: 10, tokensAfter: 1 }))
     makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n'], [sf('/w/b/.kinitro-ai-state.json', 'R1'), JSON.stringify({ compactedPending: true, compactSid: 'OLD', compactions: 1 })]]), cwd: '/w/b', root: '/w/b', sid: 'R1' })
     await submit($)
-    expect(seen[0]).toContain('Persona (session start)')
-    expect(seen[0]).not.toContain('after compaction')
+    expect(seen[0]).toContain('start-text of')   // 0.27.25: a reloaded module gives the start text; the stale flag of another session gives no compacted text
+    expect(seen[0]).not.toContain('compacted-text of')
     await $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'a', toolUses: [] }, { role: 'assistant', text: 'b', toolUses: [] }] })
     await submit($, 'b')
-    expect(seen[1]).toContain('Persona (after compaction)')
+    expect(seen[1]).toContain('compacted-text of')   // a real compaction: the compacted text, once
   })
 })
 

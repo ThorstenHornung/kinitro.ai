@@ -20,7 +20,11 @@ const TODO_MAX_ITEM_CHARS = 400    // a todo text longer than this is named in t
 const MEMORY_START_BUDGET = 3500   // the start block stays within this many characters (the todos are always in it in full)
 const MEMORY_NOTE_LINE_CHARS = 240 // each note line of the start block is cut to this, with the visible mark " [...]"
 const MEMORY_RETRY_PROMPTS = 5     // a failed memory read is tried again at the following prompts, at most this many times
-const RULE_LINE_MAX = 6000         // 0.27.8: the "Every turn" section goes in whole; only a block longer than this is cut, at a line end, and says so (was 300, which cut sentences)
+// 0.27.25 (#6166): the plugin injects the composed text of get-briefing per moment, unchanged. One context entry holds at most HOOK_TEXT_MAX characters (the module API cap of
+// build 2.1.351: past it the model reads a head and a path); one prompt carries at most HOOK_TOTAL_MAX characters of moment text together. The canary (RA-2) decides whether a
+// host caps an entry lower (10,000): then this ONE constant is lowered, the split rule stays.
+export const HOOK_TEXT_MAX = 100_000
+export const HOOK_TOTAL_MAX = 200_000
 const TODO_DELTA_MAX_CHARS = 1200  // the todo delta of one prompt; more gives the read hint
 const REVIEW_PROMPT_DAYS = 7       // the review line comes at most this often per working folder
 
@@ -48,8 +52,6 @@ const brandFor = (env: Env | undefined) => (env === 'TEST' ? 'kinitro.ai TEST' :
 const ENV_VAR = 'KINITRO_AI_ENV'
 const MODE_VAR = 'KINITRO_AI_MODE'   // 0.26.0 (P1): on|off overrides the headless rule both ways
 // Everything is resolved from the seat (current-seat): no domain codes are hard-wired.
-const WARN_PCT = 70        // auto-compaction fires at 80 % in this environment
-const REWARN_STEP = 5      // warn again when the fill rises this many more points
 const MIRROR_PLATFORM = 'claude-code'   // chat mirror (item 3413): turns go into the agent's kinitro.ai chat via mirror-messaging
 const OUTBOX_FILE = `${F}-outbox.json`   // every turn is written here first, then sent; resending is safe (the verb ignores a repeat)
 const INBOX_FILE = `${F}-inbox.json`     // new chat messages from kinitro.ai, told to the agent at its next prompt
@@ -71,14 +73,13 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.24'
+const VERSION = '0.27.25'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
 const UPDATE_EVERY_MS = 24 * 3600 * 1000   // fetch at most once a day (timestamp in STATE_FILE); the last seen version is kept between checks
 const PENDING_VIEW_FILE = `${F}-pending`   // written by the /kinitro fallback when the plugin was not running yet: finish the binding at the next prompt
-const REFRESH_MS = 24 * 3600 * 1000       // regular operation: instructions change rarely (PO 2026-10-08)
-const TEST_REFRESH_MS = 2 * 60 * 1000     // test mode (/kinitro test)
+const TEST_REFRESH_MS = 2 * 60 * 1000     // test mode (/kinitro test): the start text is read again this often (0.27.25: no daily refresh any more, every prompt asks the server for its turn text)
 const PAGE_TEXT_TOOLS = ['mcp__remote-devices__Claude_Browser__get_page_text', 'mcp__Claude_Browser__get_page_text']
 const BROWSER_TOOLS = ['mcp__remote-devices__Claude_Browser__preview_start', 'mcp__Claude_Browser__preview_start']   // the Claude app's browser pane (cloud session linked to the computer / desktop session)
 const SNAPSHOT_FILE = `${F}-selection.json`   // approved slugs when the selection page was opened (selection-start)
@@ -154,14 +155,12 @@ const COMMENTS_TIMEOUT_MS = 10000
 const COMMENTS_REMIND_MS = 30 * 60 * 1000   // the same open set is told again after this long
 const COMMENT_TEXT_MAX = 500
 
-// section names in the briefing
-const S = {
-  persona: 'Persona', rules: 'Working rules', start: 'Session start', turn: 'Every turn',
-  full: 'Context nearly full', after: 'After compaction', keep: 'Compaction instruction',
-} as const
-
 // ---- module state (resets on reload; session.start re-fills it) -----------
-type Briefing = { raw: string; sections: Record<string, string>; code: string; loadedAt: string; source: string; domainCode?: string; agentCode?: string; domainRef?: string; domainName?: string; agentName?: string; layers?: string; agentNodeId?: string; domainId?: string }
+// 0.27.25 (#6166): get-briefing gives ONE composed text per moment (start, compacted, turn); the plugin injects it unchanged and composes nothing. `texts` holds the last text received
+// per moment (and when), the fallback of a server that cannot be reached.
+export type Moment = 'start' | 'compacted' | 'turn'
+export type MomentText = { text: string; at: string }
+type Briefing = { texts: Partial<Record<Moment, MomentText>>; code: string; loadedAt: string; source: string; domainCode?: string; agentCode?: string; domainRef?: string; domainName?: string; agentName?: string; layers?: string; agentNodeId?: string; domainId?: string }
 let briefing: Briefing | undefined
 let briefingError: string | undefined
 let ignoredCacheSeat = ''
@@ -174,17 +173,12 @@ let pending: PendingPrompt[] = []   // prompts of this turn that the person type
 let autoTurn = false                // item 4075: this turn saw an automatic prompt (schedule, loop, wake-up, task notification, system reminder) and no prompt of a person
 let pendingLoaded = false           // the prompts file of this session was read once into memory
 let autoSkipped = 0, inboxSkipped = 0
-let warnedAt = 0
 let compactedPending = false
-let personaGivenHere = false   // 0.26.1: this module instance has put persona and rules into a prompt (a reload starts over)
+let compactedHeld: MomentText | undefined   // 0.27.25: the compacted text fetched right after a compaction, delivered at the next prompt (a plugin restart loses it: that prompt fetches it again)
 let compactSid = ''   // 0.26.1: the session whose compaction compactedPending belongs to
-let testArmed = false
 let lastInjected: string[] = []
-let composeCount = 0
 let lastMirrorError: string | undefined
 let compactions = 0
-let contextRenders = 0
-let personaSource = 'briefing document'
 let refreshing = false
 let refreshDone = false
 let domainRef: string | undefined      // slug passed on every call; undefined = legacy seat-bound connection
@@ -201,11 +195,10 @@ let commentKey = ''          // sorted ids of the open comments last told to the
 let commentInjectedAt = 0    // when they were told (ms)
 let commentSid = ''          // in which session
 // 0.27.0 (item 4.2.1-4316 P3.4): the memory keys of the state file. The file is one per working folder, shared by its sessions, so
-// todoSeen, ruleCut, memoryPending and memoryTries belong to the session memorySid; another session's keys on a refill are dropped
+// todoSeen, memoryPending and memoryTries belong to the session memorySid; another session's keys on a refill are dropped
 // and the next prompt carries the start block once. reviewPromptAt is per working folder (R5). An old file with todoHash/todoSid reads without error.
 let memorySid = ''                           // the session the four keys below belong to
 let todoSeen: Record<string, string> | undefined   // todo number -> hash of its raw line, as of the last prompt (the base of the delta); undefined = never seen in this session
-let ruleCut = 0                              // the original length of a cut "Every turn" section (0 = not cut), so the cut is logged once per session
 let memoryPending = false                    // a start-block read failed (or a foreign refill): the next prompts carry the block again
 let memoryTries = 0                          // how many of the MEMORY_RETRY_PROMPTS retries were made
 let reviewPromptAt = 0                       // when the review line was last given (ms), per working folder
@@ -226,10 +219,11 @@ const selectorUrlA = atom({ plugin: 'kinitro', key: 'selectorUrl' } as const, nu
 const bandNoteA = atom({ plugin: 'kinitro', key: 'bandNote' } as const, null as string | null)
 const testModeA = atom({ plugin: 'kinitro', key: 'testMode' } as const, false)
 const startPackA = atom({ plugin: 'kinitro', key: 'startPack' } as const, false)          // inject the session-start package on the next prompt (after binding a domain)
-const contextKeyA = atom({ plugin: 'kinitro', key: 'contextKey' } as const, '')            // domain + hash of persona/rules the agent last received
+const contextKeyA = atom({ plugin: 'kinitro', key: 'contextKey' } as const, '')            // 0.27.25: domain + seat the agent last received its start text for (was: a hash of persona and rules)
 const boundA = atom({ plugin: 'kinitro', key: 'bound' } as const, null as string | null)   // this session's slug, held by the host: survives reloads and a changed working folder
 const sessionKeyA = atom({ plugin: 'kinitro', key: 'sessionKey' } as const, null as { sid: string; key: string } | null)   // 0.24.0: this Claude session's kinitro.ai session key, host-held for this session only
 const seatBoundA = atom({ plugin: 'kinitro', key: 'seatBound' } as const, null as { sid: string; slug: string; id: string } | null)   // 0.27.12 (item 4.2.1-5090): the seat this session works as in its domain, host-held: a re-bind keeps it
+const renewKeyA = atom({ plugin: 'kinitro', key: 'renewKey' } as const, null as { sid: string; key: string } | null)   // 0.27.25 (#6166, D7): the session key the server refused, kept in host state (never a file, never shown) so the re-bind can renew the SAME session record
 const secondNoticeA = atom({ plugin: 'kinitro', key: 'secondNotice' } as const, false)                // 0.24.0: the second connection was told in this session
 const wakeModeA = atom({ plugin: 'kinitro', key: 'wakeMode' } as const, null as 'on' | 'off' | null)   // 0.26.0 (P2): a background session woken (on) or silenced (off) by the model or the person; host-held, a reload keeps it
 const envSessionA = atom({ plugin: 'kinitro', key: 'envSession' } as const, null as 'prod' | 'test' | null)   // 0.26.0 (P5): the environment chosen for this session (probe action env); null = KINITRO_AI_ENV, else Prod
@@ -305,7 +299,7 @@ function resetSessionKeyState() {
   seatName = undefined; keySeatId = undefined; seatProblem = undefined; seatChoices = []; lastWritten = undefined; dupState = undefined; dupToldSid = undefined; folderToldSid = undefined; refreshedPending = false
   ignoredCacheSeat = ''; seatAskedSid = undefined; legacyCacheSid = ''; legacyOutboxSid = ''
   seatMirrorOff = false; seatMirrorFrom = ''
-  bindProblem = undefined; refusedSeats = new Set(); recovery = undefined; bindToldKey = ''; seatFileToldSlugs.clear(); openRefusedSid = undefined; reopenToldSid = undefined; reauthToldSid = undefined
+  bindProblem = undefined; refusedSeats = new Set(); recovery = undefined; renewedSame = undefined; compactedHeld = undefined; bindToldKey = ''; seatFileToldSlugs.clear(); openRefusedSid = undefined; reopenToldSid = undefined; reauthToldSid = undefined
   logonToldSid = undefined; chooseSeen = undefined; chosenWake = undefined; chosenWakeTries = 0
 }
 async function syncSession($: any): Promise<string> {
@@ -353,6 +347,16 @@ async function keepKey($: any, key: string | null) {
   if (key) keyEverHeld = true
   try { await update($, sessionKeyA, () => (key ? { sid, key } : null)) } catch { /* ignore */ }
 }
+
+/** 0.27.25 (#6166, D7, R7): the refused key is kept (this Claude session only) for the re-bind's `renew`; cleared by a successful bind, an environment switch and a new session (/clear). */
+async function keepRenewKey($: any, key: string | null) {
+  const sid = await syncSession($)
+  try { await update($, renewKeyA, () => (key ? { sid, key } : null)) } catch { /* ignore */ }
+}
+async function renewKeyOf($: any): Promise<string | undefined> {
+  try { const v = await read($, renewKeyA); return v && v.sid === (await syncSession($)) && typeof v.key === 'string' ? v.key : undefined } catch { return undefined }
+}
+let renewedSame: boolean | undefined   // 0.27.25: the last open-domain with `renew`: did the server keep the session record (its answer says `renewed: true`)?
 
 async function keepSeatBound($: any, slug: string, id: string | undefined) {
   if (!id) return
@@ -667,8 +671,9 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
       const pend = held0?.slug === slug ? held0 : undefined
       if (pend && checkP) throw new ApprovalNeeded(pend)
       let r: any
+      const renew = held || pend ? undefined : await renewKeyOf($)   // 0.27.25 (D7): a re-bind of a session whose key was refused asks to keep that session's record
       try {
-        r = await mcp($, 'open-domain', pend ? { request: pend.request } : { domain: String(d.id), ...(agent ? { agent } : {}) })
+        r = await mcp($, 'open-domain', pend ? { request: pend.request } : { domain: String(d.id), ...(agent ? { agent } : {}), ...(renew ? { renew } : {}) })
       } catch (err: any) {
         const a = err?.answer
         if (a?.code === 'seat_approval_required' && a?.request) {
@@ -704,6 +709,7 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
       if (r?.agentNode?.name) seatName = String(r.agentNode.name)   // the seat's name comes from the answer
       keySeatId = r?.agentNode?.id ? String(r.agentNode.id) : agent ?? undefined
       if (key) await keepSeatBound($, slug, keySeatId)
+      if (renew) { renewedSame = key ? r?.renewed === true : undefined; if (key) await keepRenewKey($, null); await log($, key ? `session key renewed: ${r?.renewed === true ? 'the same session record' : 'a new session record'}` : 'renew sent, no session key came back') }
       await log($, key ? `session ${held ? 'now also works in' : 'started in'} ${slug}${agent ? ` as the seat ${seatName ?? agent}` : ''}` : `open-domain gave no session key: a server without session keys; the domain goes on every call as before`)
       return d
     } catch (err: any) {
@@ -793,6 +799,7 @@ async function rebindOnce($: any): Promise<boolean> {
       slug = domainRef ?? (await readDomainFile($))
       if (!slug) return false
       const seat = await recoverySeat($, slug)         // D2: read BEFORE the key is dropped
+      { const refused = await heldKey($); if (refused) await keepRenewKey($, refused) }   // 0.27.25 (D7): the refused key goes with the re-bind as `renew`
       // 0.27.23 (#6166): a session that held a key (or whose record names this domain) never re-opens without an agent: the server would use the connection's default seat, which
       // may be gone (seat_unavailable) and would block every later re-bind. No seat known = no call, and a text that says so.
       await keepKey($, null); keySlug = undefined
@@ -1728,7 +1735,7 @@ async function kinitroPrefix($: any): Promise<string> {
 // one call through the plugin's own server: the tool path (its tool.call hook adds the key), else the direct MCP route
 // (which no hook sees, so the key is added and an answer's key adopted here too). An error answer is final, not retried
 // on the other route; the thrown error carries the parsed answer.
-async function mcpOnce($: any, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
+async function mcpOnce($: any, tool: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean; saved?: string }> {
   const { prefix, source } = await kinitroTools($)
   const path = await pathNow($)
   const p = prefix ?? expectedPrefix(path, await envNow($))   // nothing visible yet (connecting, not signed in): the own server of the session's path
@@ -1742,7 +1749,7 @@ async function mcpOnce($: any, tool: string, args: Record<string, unknown>): Pro
     route = 'tool.call'
     const t = resultText(r)
     if (tool === 'open-domain' && !r.isError) { const k = sessionKeyOf(t); if (k) await keepKey($, k) }   // where no hook stripped it first
-    return { text: scrubKey(t), isError: !!r.isError }
+    return { text: scrubKey(t), isError: !!r.isError, ...(r.isError ? {} : { saved: savedAnswerPath(r) }) }
   } catch (err: any) {
     const msg = String(err?.message ?? err)
     if (prefix) return { text: scrubKey(`${tool}: ${msg} ${MAY_HAVE_RUN}`), isError: true }
@@ -1758,7 +1765,21 @@ async function mcpOnce($: any, tool: string, args: Record<string, unknown>): Pro
   throw new Error(scrubKey(`${source ? '' : noTools(path) + ' '}${errs.join(' | ')}`))   // fix round L2
 }
 
-async function mcp($: any, tool: string, args0: Record<string, unknown>) {
+/** 0.27.25 (#6166, D4): the file a client saved a too large answer to. The host writes an answer over its size cap to a file and hands the model a pointer instead:
+ *  `persistedOutputPath` on the result, or a `<persisted-output>` block whose text names it ("Full output saved to: <path>"). undefined when the result is an answer itself. */
+export function savedAnswerPath(result: any): string | undefined {
+  const direct = typeof result?.persistedOutputPath === 'string' ? result.persistedOutputPath.trim() : ''
+  if (direct) return direct
+  const text = typeof result === 'string' ? result : resultText(result)
+  const m = /<persisted-output>[\s\S]*?saved to:\s*(\S+)/i.exec(text)
+  return m ? m[1]!.replace(/[.,;:)]+$/, '') : undefined
+}
+/** 0.27.25 (#6166, R5): the plain words for an answer that cannot be read; never "no instructions". */
+export const answerUnreadable = (tool: string, path: string, why: string) => `${tool === 'get-briefing' ? 'briefing answer' : `${tool} answer`} saved by the client to ${path} could not be read: ${why}`
+export const answerNotJson = (tool: string, text: string) => `${tool === 'get-briefing' ? 'briefing answer' : `${tool} answer`} is not JSON (${text.length} characters): ${text.slice(0, 200)}`
+
+/** One call, its answer as text. An error answer throws (the parsed answer on `err.answer`); an answer the client saved to a file is read from that file (D4). */
+async function mcpText($: any, tool: string, args0: Record<string, unknown>): Promise<string> {
   const callArgs = async () => {
     const { domainRef: given, ...rest } = args0 as Record<string, unknown>
     const key = await heldKey($)
@@ -1773,36 +1794,84 @@ async function mcp($: any, tool: string, args0: Record<string, unknown>) {
     try { err.answer = JSON.parse(out.text) } catch { /* not JSON */ }
     throw err
   }
-  try { return JSON.parse(out.text) } catch { return { text: out.text } }
-}
-
-function parseSections(body: string): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const part of body.split(/^## /m).slice(1)) {
-    const nl = part.indexOf('\n')
-    out[part.slice(0, nl).trim()] = part.slice(nl + 1).trim()
+  if (out.saved) {
+    // 0.27.25 (#6166, D4): the client saved the answer to a file and gave us a pointer: the answer is in that file (a 50,238 character get-briefing start was read as "no instructions yet")
+    let body: string
+    try { body = String(await $.fs.read(out.saved)) } catch (err: any) {
+      const e: any = new Error(scrubKey(answerUnreadable(tool, out.saved, String(err?.message ?? err).slice(0, 160))))
+      e.code = 'answer_unreadable'
+      throw e
+    }
+    await log($, `${tool} answer read from the file the client saved it to: ${body.length} characters`)
+    return scrubKey(body)
   }
-  return out
+  return out.text
 }
 
-function sec(name: string): string {
-  return briefing?.sections[name] ?? ''
+async function mcp($: any, tool: string, args0: Record<string, unknown>) {
+  const t = await mcpText($, tool, args0)
+  try { return JSON.parse(t) } catch { return { text: t } }
 }
 
-// identifies the persona and working rules the agent should hold: domain + content hash
-function personaKey(): string {
-  if (!briefing) return ''
-  const t = `${sec(S.persona)}\n${sec(S.rules)}`
-  let h = 5381
-  for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0
-  return `${briefing.domainRef ?? '-'}:${t.length}:${h.toString(36)}`
+/** 0.27.25 (#6166, R5): the answer of get-briefing as an object. A saved file was read by mcpText; an answer that is no JSON object is said plainly (count and start), never "no instructions". */
+async function getBriefingAnswer($: any, moment: Moment): Promise<any> {
+  const t = await mcpText($, 'get-briefing', { moment })
+  let a: any
+  try { a = JSON.parse(t) } catch { a = undefined }
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
+    const e: any = new Error(scrubKey(answerNotJson('get-briefing', t)))
+    e.code = 'answer_unreadable'
+    throw e
+  }
+  return a
+}
+const textOfAnswer = (a: any): string => (typeof a?.text === 'string' ? a.text : '')
+
+/** The text of the start moment the briefing holds ('' when none). */
+const startText = (): string => briefing?.texts?.start?.text ?? ''
+/** What the agent last received as its start text: the domain and the seat (a refresh or the same text again does not repeat it). */
+const startKey = (): string => (briefing ? `${briefing.domainRef ?? '-'}|${briefing.agentNodeId ?? briefing.code}` : '')
+
+/** 0.27.25 (#6166, D5, R6): the parts of one moment text that go into the context. A text that fits is ONE entry, unchanged. A longer one is split at line ends into entries of at most
+ *  HOOK_TEXT_MAX characters, each headed "(<moment> text, part i of n)"; only the parts that fit into `budget` characters are given, and `cutFrom` says so (the text's length). */
+export function momentEntries(moment: Moment, text: string, budget = HOOK_TOTAL_MAX): { entries: string[]; given: number; cutFrom?: number } {
+  if (text.length <= Math.min(HOOK_TEXT_MAX, budget)) return { entries: text ? [text] : [], given: text.length }
+  const room = HOOK_TEXT_MAX - 64   // the part head is shorter than this
+  const parts: string[] = []
+  for (let rest = text; rest.length;) {
+    if (rest.length <= room) { parts.push(rest); break }
+    const nl = rest.lastIndexOf('\n', room)
+    const cut = nl > 0 ? nl + 1 : room   // a line end, else (no line end in the window) the cap
+    parts.push(rest.slice(0, cut)); rest = rest.slice(cut)
+  }
+  const entries: string[] = []
+  let used = 0, given = 0
+  parts.forEach((part, i) => {
+    const entry = `(${moment} text, part ${i + 1} of ${parts.length})\n${part}`
+    if (entries.length === i && used + entry.length <= budget) { entries.push(entry); used += entry.length; given += part.length }
+  })
+  return { entries, given, ...(given < text.length ? { cutFrom: text.length } : {}) }
 }
 
-
-// Layer A: the agent's own native instruction-* contents on its agent node, appended to the matching section
-const A_TYPES: Record<string, string> = {
-  [S.persona]: 'instruction-persona', [S.rules]: 'instruction-standing', [S.start]: 'instruction-coldstart',
-  [S.turn]: 'instruction-preturn-continue', [S.after]: 'instruction-postcompaction',
+type Fetched = { ok: true; text: MomentText } | { ok: false; reason: string }
+/** 0.27.25 (#6166, D2): one moment's composed text from the server, within READ_TIMEOUT_MS. The text received is kept as the last one of that moment (the fallback of R4) and in the cache. */
+async function fetchMoment($: any, moment: Moment): Promise<Fetched> {
+  try {
+    const a = await withDeadline($, getBriefingAnswer($, moment), READ_TIMEOUT_MS)
+    if (a.status && a.status !== 'ok') throw new Error(`kinitro.ai answered ${String(a.status)}`)
+    const t: MomentText = { text: textOfAnswer(a), at: new Date(await nowMs($)).toISOString() }
+    if (briefing) {
+      const changed = briefing.texts?.[moment]?.text !== t.text
+      briefing.texts = { ...(briefing.texts ?? {}), [moment]: t }
+      if (changed) { try { await writeSession($, CACHE_FILE, JSON.stringify(briefing)) } catch { /* ignore */ } }
+    }
+    return { ok: true, text: t }
+  } catch (err: any) {
+    const msg = String(err?.message ?? err)
+    const reason = scrubKey(msg === 'timeout' ? 'timeout' : msg.replace(/^get-briefing: /, '').replace(/\s+/g, ' ').slice(0, 160))
+    await log($, `get-briefing ${moment} failed: ${reason}`)
+    return { ok: false, reason }
+  }
 }
 
 async function readFileTrim($: any, f: string): Promise<string | undefined> {
@@ -1830,7 +1899,7 @@ function confirmation(slug: string, bound: { text: string; approval?: Approval; 
   const message = bound.text
   const ok = domainRef === slug && !!briefing
   return ok
-    ? { bound: true, ...(briefing && !briefing.raw ? { warning: 'no briefing yet: this seat has no instructions on its agent node or its AIAgent and get-briefing gave no text; the session is bound with an empty briefing' } : {}), domain: briefing?.domainName ?? slug, agent: briefing?.agentName ?? null, seat: seatName ?? briefing?.agentName ?? null, domainView: message.split('domain view: ')[1] ?? null, ...(seatProblem ? { seatProblem, seats: seatChoices } : {}), sayToUser: `This session now works for ${briefing?.domainName ?? slug}${briefing?.agentName && briefing.agentName !== briefing.domainName ? ` with the agent ${briefing.agentName}` : ''}.${seatProblem ? ' ' + seatProblem : ''}` }
+    ? { bound: true, ...(briefing && !startText().trim() ? { warning: 'kinitro.ai gave an empty start text for this seat; the session is bound with an empty start text' } : {}), domain: briefing?.domainName ?? slug, agent: briefing?.agentName ?? null, seat: seatName ?? briefing?.agentName ?? null, domainView: message.split('domain view: ')[1] ?? null, ...(seatProblem ? { seatProblem, seats: seatChoices } : {}), sayToUser: `This session now works for ${briefing?.domainName ?? slug}${briefing?.agentName && briefing.agentName !== briefing.domainName ? ` with the agent ${briefing.agentName}` : ''}.${seatProblem ? ' ' + seatProblem : ''}` }
     : { bound: false, reason: message, ...(toolSource ? {} : { sayToUser: coworkSync() ? COWORK_CONNECT : envSync() === 'TEST' ? TEST_ADD : pathMirror?.path === 'connector' ? CONNECTOR_LOGON_LINE : `You are not signed in to kinitro.ai yet; I start the email-code sign-in now.` }) }
 }
 
@@ -1928,39 +1997,9 @@ function viewOfferText(name: string, link: string): string {
 // 0.23.3: the link a person reads. The ?link= payload is no sign-in (the device cookie is); a domain view or node page
 // opens without it for the signed-in person. The pane still gets the full link (it ties the page to this session).
 // Only the seat selector and a single approval need the payload, so their links are shown as they are.
-// 0.23.6 (PO 16.10.2026): the agent node's instruction set, per type, from get-briefing `instructions`, as given.
-export type InstructionSet = Record<string, { text: string; source: string }>
-
 /** The plain refusal for a domain without an agent node. */
 export function noAgentNodeText(domain: string): string {
   return `this domain (${domain}) has no agent node; add one (provision-domain-agent or the domain page), then choose the domain again`
-}
-
-/** The instruction set out of a get-briefing answer, or undefined when the server does not send one (an older API). */
-export function instructionSet(answer: any): InstructionSet | undefined {
-  const list = answer?.instructions
-  if (!Array.isArray(list)) return undefined
-  const set: InstructionSet = {}
-  for (const i of list) {
-    const type = String(i?.type ?? ''), text = typeof i?.text === 'string' ? i.text.trim() : ''
-    if (type && text) set[type] = { text, source: String(i?.source ?? '') }
-  }
-  return set
-}
-
-/** The briefing sections of an instruction set: each type's text, as the server gives it, into its section. A type with
- *  no text is left out. "Context nearly full" and "Compaction instruction" have no type of their own: they are read from a
- *  `## ` heading of that name inside a given text, which itself stays unchanged in its own section. */
-export function composeSections(set: InstructionSet, parse: (body: string) => Record<string, string>): Record<string, string> {
-  const sections: Record<string, string> = {}
-  for (const [title, type] of Object.entries(A_TYPES)) {
-    const body = set[type]?.text
-    if (body) sections[title] = body
-  }
-  for (const title of [S.full, S.keep]) {
-    for (const v of Object.values(set)) { const part = parse(v.text)[title]; if (part) { sections[title] = part; break } }
-  }
-  return sections
 }
 
 export function readableLink(url: string): string {
@@ -2078,11 +2117,11 @@ async function loadBriefing($: any) {
     let key = seatKey ? undefined : await heldKey($)
     const keyEverHeldBefore = keyEverHeld
     let seat: any
-    if (seatKey) seatGb = await mcp($, 'get-briefing', { moment: 'start' })
+    if (seatKey) seatGb = await getBriefingAnswer($, 'start')
     else if (key) {
       try { seat = await mcp($, 'current-seat', {}) } catch (err: any) {
         if (!needsRecovery(String(err?.message ?? err))) throw err
-        await log($, 'the session key was refused: a new session is started'); await keepKey($, null); key = undefined; keySlug = undefined
+        await log($, 'the session key was refused: a new session is started'); await keepRenewKey($, key ?? null); await keepKey($, null); key = undefined; keySlug = undefined
       }
     }
     if (!key && !seatKey) seat = await mcp($, 'current-seat', {})
@@ -2157,42 +2196,25 @@ async function loadBriefing($: any) {
     // domainCode and agentCode now hold the node NAMES of the get-node answer, as display labels only
     if (!domainId || !agentId) throw new Error('domain or agent node id not resolvable')
     const domainCode: string = String(dom?.name ?? domainId), agentCode: string = String(agent?.name ?? agentId)
-    // the agent node's instruction set (server: AIAgent first, agent node appended, persona replaced)
-    const layers: string[] = []
-    let set: InstructionSet | undefined
+    // 0.27.25 (#6166, D1): the start moment's composed text, as the server gives it (persona + AIAgent template + the seat's session-start increment). The plugin reads no other field for content.
     let gbAnswer: any
     try {
-      gbAnswer = seatKey ? seatGb : await mcp($, 'get-briefing', { moment: 'start' })
-      set = instructionSet(gbAnswer)
+      gbAnswer = seatKey ? seatGb : await getBriefingAnswer($, 'start')
       if (gbAnswer?.agentNodeId && gbAnswer.agentNodeId !== agentId) await log($, `get-briefing served agent node ${gbAnswer.agentNodeId} (bound agent ${agentId})`)
     } catch (err: any) {
       // 0.27.22 (item #5930, case A): a failed get-briefing is not "no instructions yet"; its own error is the bind's reason (scrubbed, no key)
       if (err instanceof ApprovalNeeded || err instanceof DomainAmbiguous) throw err
+      if (err?.code === 'answer_unreadable') { await log($, scrubKey(String(err.message))); throw err }   // 0.27.25 (R5): the plain words, as they are
       const m = scrubKey(String(typeof err?.answer?.message === 'string' ? err.answer.message : err?.message ?? err)).replace(/^get-briefing: /, '')   // the server's own message when it sent one
       await log($, `get-briefing failed: ${m}`)
       throw new Error(`get-briefing failed: ${m}`)
     }
-    if (!set) {
-      // 0.27.22 (#5930, case B): the answer was not JSON (mcp() then gives { text: raw }) or has no `instructions` array; the load says so, with the answer's start
-      // 0.27.0 (R11): the fallback for an API without `instructions` named the agent node by its code and is withdrawn; get-briefing answers `instructions` on every answer
-      const keys = gbAnswer && typeof gbAnswer === 'object' ? Object.keys(gbAnswer) : []
-      const shown = scrubKey(keys.length === 1 && typeof gbAnswer.text === 'string' ? gbAnswer.text : JSON.stringify(gbAnswer ?? null)).slice(0, 200)
-      await log($, `get-briefing carries no instruction set; briefing answer not readable: ${shown}`)
-      throw new Error(`briefing answer not readable: ${shown}`)
-    }
-    layers.push(...Object.entries(set).map(([t, v]) => `${t} (${v.source})`))
-    let sections = composeSections(set, parseSections)
-    personaSource = set['instruction-persona'] ? `${agentCode} instruction-persona (${set['instruction-persona'].source})` : 'none'
-    // 0.27.22 (#5930, cases C and empty): no typed slot has text. The composed start briefing (`text`) is the briefing, as the connector session works from it;
-    // with no text either, the bind holds with an empty briefing, as the server help says ("an empty answer binds with an empty briefing").
-    let composed = ''
-    if (!Object.keys(sections).length) {
-      composed = typeof gbAnswer?.text === 'string' && gbAnswer.text.trim() ? gbAnswer.text : ''
-      if (composed) { sections = { [S.start]: composed }; layers.push('get-briefing text'); await log($, 'briefing from get-briefing text (no typed instructions)') }
-      else await log($, `no briefing yet: agent ${agent?.name ?? agentCode} has no instruction-* on its agent node or its AIAgent and get-briefing gave no text; bound with an empty briefing`)
-    }
-    const raw = composed || Object.entries(sections).map(([k, v]) => `## ${k}\n${v}`).join('\n\n')
-    briefing = { raw, sections, code: agentCode, loadedAt: new Date().toISOString(), source: 'kinitro.ai', domainCode, agentCode, domainRef, domainName: dom?.name, agentName: agent?.name, layers: layers.join(', '), agentNodeId: String(agentId), domainId: String(domainId) }
+    const start = textOfAnswer(gbAnswer)
+    const layers = ['get-briefing text']
+    // R5: an ok answer with an empty start text binds with that said; it is never "no instructions"
+    if (!start.trim()) await log($, 'kinitro.ai gave an empty start text for this seat; bound with an empty start text')
+    const kept = briefing && briefing.agentNodeId === String(agentId) ? briefing.texts : undefined   // the last turn and compacted texts of this seat stay the fallback
+    briefing = { texts: { ...(kept ?? {}), start: { text: start, at: new Date().toISOString() } }, code: agentCode, loadedAt: new Date().toISOString(), source: 'kinitro.ai', domainCode, agentCode, domainRef, domainName: dom?.name, agentName: agent?.name, layers: layers.join(', '), agentNodeId: String(agentId), domainId: String(domainId) }
     keySeatId = String(agentId)
     if (domainRef && (await heldKey($))) await keepSeatBound($, domainRef, keySeatId)
     briefingError = undefined; bindProblem = undefined
@@ -2202,7 +2224,7 @@ async function loadBriefing($: any) {
     try { await writeSession($, CACHE_FILE, JSON.stringify(briefing)) } catch { /* ignore */ }
     await noteInboxSeat($)
     if (seatKey) await readSeatMirror($, String(agentId))   // 0.27.19 (item 4.2.1-5414): the mirror follows the seat's setting
-    await log($, `briefing loaded for domain ${domainCode} / agent ${agentCode} via ${route}: ${raw.length} chars, layers ${briefing.layers}`)
+    await log($, `briefing loaded for domain ${domainCode} / agent ${agentCode} via ${route}: start text ${start.length} chars, layers ${briefing.layers}`)
   } catch (err: any) {
     // 0.27.12: a refused seat is shown plain, with its fix; the log keeps the scrubbed raw message
     briefingError = bindBlocked() ? SEAT_PROBLEM(bindProblem!.slug, !!bindProblem!.agentId) : scrubKey(String(err?.message ?? err))
@@ -2279,7 +2301,7 @@ async function ensureBriefing($: any) {
 
 // `ask`: may the seat be asked of the server (current-seat)? Not during the start: the plugin's own tool.call hook waits for the start to end
 // (ensureStarted), so a call from inside the start would wait on itself. At the start the cache is used only when the seat is already known.
-async function loadCache($: any, ask = true) {
+export async function loadCache($: any, ask = true) {
   try {
     const f = await atKnown($, CACHE_FILE)
     if (!f) return   // 0.27.8: no session id yet: the cache of the shared name is nobody's
@@ -2314,7 +2336,7 @@ async function loadCache($: any, ask = true) {
     }
     if (!(await $.fs.exists(f))) return
     const c = JSON.parse(await $.fs.read(f))
-    if (c?.raw) {
+    if (c && (c.texts || c.raw)) {   // 0.27.25: a cache of 0.27.24 or older holds `raw` and `sections` and is read as empty texts (the next prompt loads the start text from kinitro.ai)
       if (!ask && !keySeatId) return   // the start does not know the seat: the cache waits for the first prompt, nothing is judged yet
       if (!cacheMatchesSeat(c, keySeatId)) {
         const ignored = `${c.agentNodeId ?? 'unknown'}|${keySeatId ?? 'unknown'}`
@@ -2323,7 +2345,8 @@ async function loadCache($: any, ask = true) {
       }
       const want = await readDomainFile($)
       if (want && c.domainRef && want !== c.domainRef) { await log($, `cache is for ${c.domainRef}, session domain is ${want}: ignored`); return }
-      briefing = { ...c, sections: c.sections ?? parseSections(c.raw), source: 'cache' }
+      const { raw: _raw, sections: _sections, ...held } = c
+      briefing = { ...held, texts: c.texts && typeof c.texts === 'object' ? c.texts : {}, source: 'cache' }
       if (c.domainRef) domainRef = c.domainRef
       if (c.domainRef && sessionRecord && !sessionRecord.domain) await saveRecordDomain($, c.domainRef)   // a session from before 0.20: it owns the domain it runs with
       await log($, `briefing from cache (${c.code}, domain ${c.domainRef ?? 'seat-bound'}, loaded ${c.loadedAt})`)
@@ -2340,15 +2363,15 @@ async function readState($: any) {
     compactSid = typeof st.compactSid === 'string' ? st.compactSid : ''
     let curSid = ''
     try { curSid = String(await $.session.id()) } catch { /* no session id */ }
-    testArmed = !!st.testArmed; warnedAt = st.warnedAt ?? 0; compactedPending = !!st.compactedPending && !!compactSid && compactSid === curSid
-    compactions = st.compactions ?? 0; contextRenders = st.contextRenders ?? 0
+    compactedPending = !!st.compactedPending && !!compactSid && compactSid === curSid
+    compactions = st.compactions ?? 0
     commentKey = st.commentKey ?? ''; commentInjectedAt = st.commentInjectedAt ?? 0; commentSid = st.commentSid ?? ''
     // 0.27.0: the memory keys belong to one session; another session's keys are dropped and the start block comes once (P3.4)
     reviewPromptAt = typeof st.reviewPromptAt === 'number' ? st.reviewPromptAt : 0
     if (typeof st.memorySid === 'string' && st.memorySid && st.memorySid === curSid && st.todoSeen && typeof st.todoSeen === 'object') {
-      memorySid = st.memorySid; todoSeen = st.todoSeen; ruleCut = Number(st.ruleCut) || 0; memoryPending = !!st.memoryPending; memoryTries = Number(st.memoryTries) || 0
+      memorySid = st.memorySid; todoSeen = st.todoSeen; memoryPending = !!st.memoryPending; memoryTries = Number(st.memoryTries) || 0
     } else if (typeof st.memorySid === 'string' && st.memorySid && st.memorySid !== curSid) {
-      memorySid = ''; todoSeen = undefined; ruleCut = 0; memoryPending = true; memoryTries = 0
+      memorySid = ''; todoSeen = undefined; memoryPending = true; memoryTries = 0
     }
     legacyCacheSid = typeof st.legacyCacheSid === 'string' && st.legacyCacheSid === curSid ? curSid : legacyCacheSid
     mirrorOff = st.mirror === 'off'
@@ -2358,7 +2381,7 @@ async function readState($: any) {
 
 async function writeState($: any) {
   try {
-    await writeSession($, STATE_FILE, JSON.stringify({ testArmed, warnedAt, compactedPending, compactSid, compactions, contextRenders, commentKey, commentInjectedAt, commentSid, memorySid, todoSeen, ruleCut, memoryPending, memoryTries, reviewPromptAt, legacyCacheSid, mirror: mirrorOff ? 'off' : 'on', updateCheckedAt, updateLatest }))
+    await writeSession($, STATE_FILE, JSON.stringify({ compactedPending, compactSid, compactions, commentKey, commentInjectedAt, commentSid, memorySid, todoSeen, memoryPending, memoryTries, reviewPromptAt, legacyCacheSid, mirror: mirrorOff ? 'off' : 'on', updateCheckedAt, updateLatest }))
   } catch { /* ignore */ }
 }
 
@@ -3063,11 +3086,6 @@ async function fromInbox($: any, text: string, fetchFirst: boolean): Promise<boo
   return look()
 }
 
-function briefingBlock(): string {
-  if (!briefing) return ''
-  return `kinitro.ai briefing (from ${briefing.code}, applies to the whole session)\n\n## ${S.persona}\n${sec(S.persona)}\n\n## ${S.rules}\n${sec(S.rules)}`
-}
-
 async function contextPercent($: any): Promise<number | undefined> {
   try { return (await $.session.usage()).context.percent } catch { return undefined }
 }
@@ -3123,9 +3141,10 @@ function memoryStatusLine(): string {
   const d = new Date(memoryLast.at), p2 = (n: number) => String(n).padStart(2, '0')
   return `memory: delivered ${p2(d.getHours())}:${p2(d.getMinutes())} (${fmtN(memoryLast.chars)} chars, todos ${memoryLast.todos}, notes ${memoryLast.shown} of ${memoryLast.held})`
 }
-function ruleStatusLine(): string {
-  const r = ruleLine(sec(S.turn))
-  return `rule line: ${fmtN(r.text.length)} chars${r.cutFrom ? ` (cut from ${fmtN(r.cutFrom)})` : ''}`
+// 0.27.25 (#6166): what the plugin last received per moment (the fallback texts), for /kinitro status
+function momentStatusLine(): string {
+  const one = (m: Moment) => { const t = briefing?.texts?.[m]; return `${m} ${t ? `${fmtN(t.text.length)} chars at ${clockText(Date.parse(t.at))}` : 'not received'}` }
+  return `moment texts: ${(['start', 'compacted', 'turn'] as Moment[]).map(one).join(' · ')}`
 }
 
 async function wakeStatusLine($: any): Promise<string> {
@@ -3140,24 +3159,22 @@ async function statusText($: any): Promise<string> {
   const apS = await heldApproval($)   // review F5
   return [
     `${markFor(await envNow($))} ${VERSION}`,
-    `briefing: ${!briefing && apS ? `pending approval (${apS.slug})` : briefing ? `domain ${briefing.domainCode ?? '?'} / agent ${briefing.agentCode ?? '?'} (${briefing.raw.length} chars, source ${briefing.source}, loaded ${briefing.loadedAt}, route ${route})` : `MISSING (${briefingError})`}`,
+    `briefing: ${!briefing && apS ? `pending approval (${apS.slug})` : briefing ? `domain ${briefing.domainCode ?? '?'} / agent ${briefing.agentCode ?? '?'} (start text ${startText().length} chars, source ${briefing.source}, loaded ${briefing.loadedAt}, route ${route})` : `MISSING (${briefingError})`}`,
     `seat: ${seatName ?? briefing?.agentName ?? '-'}`,
-    ...(recovery ? [`session key: renewed ${recovery.renewed} time(s), last ${clockText(recovery.at)}${recovery.ok ? '' : `, last attempt failed (${recovery.code})`}`] : []),
+    ...(recovery ? [`session key: renewed ${recovery.renewed} time(s), last ${clockText(recovery.at)}${recovery.ok ? '' : `, last attempt failed (${recovery.code})`}${renewedSame === true ? ', same session record' : renewedSame === false ? ', new session record' : ''}`] : []),
     `domain: ${domainRef ?? (needsDomain ? 'NOT SET - ' + needsDomain : 'seat-bound connection')} · session home ${homeDir ?? '-'} · state files ${homeDir ? (await folderStateDir($, homeDir)) ?? `${homeDir} (no user home; git is told to ignore them)` : '-'} · record ${recordPath ?? 'none (no user home or session id)'}`,
     await toolsLine($),
     await sessionLine($),
     await signInLine($),
     await cloudPluginLine($),
     `band note: ${(await read($, bandNoteA)) ?? '-'}`,
-    `refresh: ${(await read($, testModeA)) ? 'test mode, every 2 min' : 'daily'} · instructions loaded ${briefing?.loadedAt ?? '-'}`,
+    `refresh: ${(await read($, testModeA)) ? 'test mode, start text every 2 min' : 'on /kinitro refresh'} · start text loaded ${briefing?.loadedAt ?? '-'}`,
     `layers: ${briefing?.layers ?? '-'}`,
-    `sections: ${briefing ? Object.keys(briefing.sections).join(' | ') : '-'} · persona from ${personaSource}`,
-    `system prompt section injected in ${composeCount} renders (prompt.compose) · first-message context block rendered ${contextRenders}x (prompt.context)`,
-    `context: ${pct ?? '?'} % (warn at ${WARN_PCT} %, last warned ${warnedAt || '-'})`,
+    momentStatusLine(),
+    `context: ${pct ?? '?'} %`,
     `last prompt injected: ${lastInjected.join(', ') || '-'}`,
     memoryStatusLine(),
-    ruleStatusLine(),
-    `test armed: ${testArmed} · compactions seen: ${compactions} · post-compact pending: ${compactedPending}`,
+    `compactions seen: ${compactions} · post-compact pending: ${compactedPending}`,
     `ui comments: ${openComments.length}${commentsTruncated ? '+' : ''} open (last check ${lastCommentCheck}, last told ${commentInjectedAt ? new Date(commentInjectedAt).toISOString() : '-'}${lastCommentError ? ', last error: ' + lastCommentError : ''})`,
     `Chat mirroring: ${(await mirrorEnabled($)) ? (seatMirrorOff ? 'off for turns (seat setting), inbound messages on' : 'on') : 'off'}${seatMirrorFrom ? ` (${seatMirrorFrom})` : ''}`,
     await wakeStatusLine($),
@@ -3255,11 +3272,6 @@ export function todoPushLine(clean: string | undefined, now: number, readOk = tr
   return over.length ? `${line} ${over.join(', ')}: shorten or archive them (memory-instruction-status done or withdrawn keeps the full text in your notes).` : line
 }
 
-// pure: the one line at a later threshold of the same compaction cycle (the section itself came at the first one)
-export function contextReminder(pct: number): string {
-  return `Context ${pct} % (compaction at about 80 %): the "${S.full}" steps you got earlier in this cycle are still due if you have not done them.`
-}
-
 // pure: the chat tail block: who, time, text; each message cut, the oldest dropped until the block fits; undefined when empty
 export type ChatMsg = { speaker?: string; createdAtUtc?: string; body?: string }
 export const CHAT_TAIL_BEGIN = '--- begin quoted chat history ---'
@@ -3339,7 +3351,7 @@ export function memoryStartBlock(o: { todoClean?: string; notesBody?: string; to
   const review = ranked.filter((n) => n.reviewDue).length
   const noteLine = (n: RankedNote) => cutLine(n.line, MEMORY_NOTE_LINE_CHARS) + (n.reviewDue ? ' (review due)' : '')
 
-  const head = `${o.tag}Your kinitro memory (${o.agentCode}), ranked by your open work. Working rules: the section above.${o.domainLine ? ' ' + o.domainLine : ''}`
+  const head = `${o.tag}Your kinitro memory (${o.agentCode}), ranked by your open work. Working rules: your start text.${o.domainLine ? ' ' + o.domainLine : ''}`
   const before: string[] = [head]
   if (o.readError) before.push(`kinitro memory not read (${o.readError}): read it with load-node-content (type memory-instruction and memory-notes).`)
   for (const s of list.sections.filter((x) => !x.todo)) {
@@ -3390,15 +3402,6 @@ export function todoDeltaBlock(d: { added: TodoItem[]; changed: TodoItem[]; clos
   const lines = ['Todos changed since your last turn:', ...d.added.map((i) => `new ${i.nr}. ${i.text}`), ...d.changed.map((i) => `changed ${i.nr}. ${i.text}`), ...d.closed.map((c) => `closed ${c}.`)]
   const text = lines.join('\n')
   return `${tag}${text.length > TODO_DELTA_MAX_CHARS ? `Your todo list changed in ${n} entries: read it with load-node-content (type memory-instruction).` : text}`
-}
-
-// pure: the "Every turn" section as the one rule line of every other prompt: at most RULE_LINE_MAX characters; cutFrom is the original length of a cut one
-export function ruleLine(text: string): { text: string; cutFrom?: number } {
-  const t = String(text ?? '').trim()
-  if (t.length <= RULE_LINE_MAX) return { text: t }
-  const nl = t.lastIndexOf('\n', RULE_LINE_MAX)
-  const kept = t.slice(0, nl > 0 ? nl : RULE_LINE_MAX).trimEnd()   // cut at a line end; a block with no line end is cut at the cap
-  return { text: `${kept}\n(every-turn block shortened: ${kept.length} of ${t.length} characters; ask get-briefing)`, cutFrom: t.length }
 }
 
 // one call with a deadline (the pattern of checkUiComments): rejects with "timeout" when the call does not answer in time
@@ -3778,8 +3781,8 @@ export function bandModel(s: BandState): BandModel {
 }
 
 // ---- session start, probe and wake registration (0.26.0, item 4.2.1-4672 P1, P2, P3) ---------------------------
-const PROBE_DESCRIPTION = `${VARIANT.name} harness control, version ${VERSION}. action "status" (default): diagnostics; "comments": check the open UI comments of the bound domain now and return them with the check time; "test-mode" with value on|off: refresh the instructions every 2 minutes instead of daily; "mirror" with value on|off: switch the chat mirror into the kinitro.ai chat of the agent on or off (default on; off sends and fetches nothing, on resumes from the next turn without backfill); "selection-start": remember the approved domains and return the selection page address (call before the user chooses on that page); "selection-done": compare with that list and bind the newly approved domain, or return the list to ask from; "set-domain" with domain "<slug>" and optional seat "<agent node name>": bind this session to a kinitro.ai domain (slug from list-domains), at that seat (another seat of the same domain switches the seat), and reload; "choices": the approved domains, the current one and the one this folder last worked in; "refresh": re-read the instructions from kinitro.ai, they apply from the next message; "follow" with value on|off: the browser pane opens what the agent writes; "reload": re-read the briefing from kinitro.ai; "arm-test": inject EVERY briefing section, conditional ones included, into the next user prompt, marked [TEST]; "invalidate-context": re-render the first-message context block (persona) on the next request; "sign-in" with optional email "<address>": sign this session in by an email code (kinitro.ai mails the code; the user types it only on the kinitro.ai page, never here), or send a new code; "sign-in-check": look whether the user approved the sign-in; "sign-in-path" with value auto|oauth|device: store the sign-in path setting (applies from the next Claude session); "off": switch ${VARIANT.name} off for this session (no briefing, no mirror); "on": switch it on again.`
-const PROBE_SCHEMA = { type: 'object', properties: { action: { type: 'string', enum: ['status', 'comments', 'test-mode', 'mirror', 'choices', 'open-domain', 'selection-start', 'selection-done', 'set-domain', 'reload', 'arm-test', 'invalidate-context', 'sign-in', 'sign-in-path', 'sign-in-check', 'on', 'off', 'env', 'refresh', 'follow'] }, domain: { type: 'string', description: 'domain slug for set-domain, e.g. verum' }, seat: { type: 'string', description: 'for set-domain: the agent node (seat) name to work as; none = the domain\'s default seat' }, value: { type: 'string', description: 'on|off for test-mode, mirror and follow; auto|oauth|device for sign-in-path' }, email: { type: 'string', description: "for sign-in: the email address of the user's kinitro.ai account" } } }
+const PROBE_DESCRIPTION = `${VARIANT.name} harness control, version ${VERSION}. action "status" (default): diagnostics; "comments": check the open UI comments of the bound domain now and return them with the check time; "test-mode" with value on|off: read the start text again every 2 minutes; "mirror" with value on|off: switch the chat mirror into the kinitro.ai chat of the agent on or off (default on; off sends and fetches nothing, on resumes from the next turn without backfill); "selection-start": remember the approved domains and return the selection page address (call before the user chooses on that page); "selection-done": compare with that list and bind the newly approved domain, or return the list to ask from; "set-domain" with domain "<slug>" and optional seat "<agent node name>": bind this session to a kinitro.ai domain (slug from list-domains), at that seat (another seat of the same domain switches the seat), and reload; "choices": the approved domains, the current one and the one this folder last worked in; "refresh": re-read the instructions from kinitro.ai, they apply from the next message; "follow" with value on|off: the browser pane opens what the agent writes; "reload": re-read the briefing from kinitro.ai; "sign-in" with optional email "<address>": sign this session in by an email code (kinitro.ai mails the code; the user types it only on the kinitro.ai page, never here), or send a new code; "sign-in-check": look whether the user approved the sign-in; "sign-in-path" with value auto|oauth|device: store the sign-in path setting (applies from the next Claude session); "off": switch ${VARIANT.name} off for this session (no briefing, no mirror); "on": switch it on again.`
+const PROBE_SCHEMA = { type: 'object', properties: { action: { type: 'string', enum: ['status', 'comments', 'test-mode', 'mirror', 'choices', 'open-domain', 'selection-start', 'selection-done', 'set-domain', 'reload', 'sign-in', 'sign-in-path', 'sign-in-check', 'on', 'off', 'env', 'refresh', 'follow'] }, domain: { type: 'string', description: 'domain slug for set-domain, e.g. verum' }, seat: { type: 'string', description: 'for set-domain: the agent node (seat) name to work as; none = the domain\'s default seat' }, value: { type: 'string', description: 'on|off for test-mode, mirror and follow; auto|oauth|device for sign-in-path' }, email: { type: 'string', description: "for sign-in: the email address of the user's kinitro.ai account" } } }
 // P2: the one tool of an inert (background) session. The description is at most 300 characters.
 const WAKE_TOOL = `mcp__${VARIANT.name}__wake`
 const WAKE_DESCRIPTION = `${VARIANT.name} is off in this background session (version ${VERSION}). Call action on only if your task needs your seat's briefing, todos or chat mirror; never for build, test or review work. off switches it off again.`
@@ -3890,9 +3893,8 @@ async function wakeOn($: any): Promise<Record<string, unknown>> {
     const why = needsDomain ?? (await heldApproval($) ? 'the domain waits for the user\'s approval' : briefingError ?? 'the briefing is not available yet')
     return { status: 'on', briefing: null, note: scrubKey(`${VARIANT.name} is on, but no briefing is loaded yet: ${why}`) }
   }
-  await update($, contextKeyA, () => personaKey())
-  const start = sec(S.start)
-  return { status: 'on', domain: briefing.domainName ?? domainRef ?? null, agent: briefing.agentName ?? null, briefing: scrubKey(briefingBlock() + (start ? `\n\n## ${S.start}\n${start}` : '')), note: `${VARIANT.name} is on: the chat mirror and the briefing work from now on in this session.` }
+  await update($, contextKeyA, () => startKey())
+  return { status: 'on', domain: briefing.domainName ?? domainRef ?? null, agent: briefing.agentName ?? null, briefing: scrubKey(startText()), note: `${VARIANT.name} is on: the chat mirror and the briefing work from now on in this session.` }
 }
 async function wakeOff($: any): Promise<Record<string, unknown>> {
   await setWake($, 'off')
@@ -3935,7 +3937,7 @@ async function switchEnv($: any, env: Env): Promise<string> {
   try { await update($, envSessionA, () => (env === 'TEST' ? 'test' : 'prod')) } catch { /* ignore */ }
   if (!same) {
     // the key, the binding and the approval state of the other environment are dropped; the next binding uses the new server or connector
-    await keepKey($, null); keySlug = undefined; legacy = false; keyEverHeld = false
+    await keepKey($, null); await keepRenewKey($, null); keySlug = undefined; legacy = false; keyEverHeld = false
     await keepApproval($, null); await keepSignIn($, null)
     briefing = undefined; domainRef = undefined; needsDomain = undefined; briefingError = undefined; followSeat = false; reloadDue = false
     toolPrefix = undefined; toolSource = undefined; seconds = []; deviceServerName = undefined; firstDeviceSid = undefined; lastSignInFailure = undefined
@@ -4243,8 +4245,6 @@ export const register: Register = (on, opts) => {
     if (action === 'reload') { needsDomain = undefined; bindProblem = undefined; openRefusedSid = undefined; reauthToldSid = undefined; await loadBriefing($) }
     if (action === 'test-mode') { const enable = String(e.value ?? 'on') !== 'off'; await update($, testModeA, () => enable); await log($, `test mode ${enable ? 'on' : 'off'}`) }
     if (action === 'mirror') await setMirror($, String(e.value ?? 'on') !== 'off')
-    if (action === 'arm-test') { testArmed = true; await writeState($) }
-    if (action === 'invalidate-context') $.ui.invalidate('prompt.context')
     const res = `action: ${action}\n${await statusText($)}`
     await log($, `probe ${action}`)
     return { result: res }
@@ -4262,33 +4262,10 @@ export const register: Register = (on, opts) => {
     return NOT_USED
   })
 
-  // FIRST-MESSAGE CONTEXT BLOCK: Persona + Working rules. Rendered once per
-  // conversation and again after every compaction (the host owns the system prompt here).
-  on('prompt.context', async ($, e, next) => {
-    if (await inertNow($)) return next(e)   // inert: build switched off, or a headless session
-    const r = await next(e)
-    if (!briefing) await loadCache($)
-    const text = briefingBlock()
-    if (!text) return r
-    contextRenders++
-    await update($, contextKeyA, () => personaKey())
-    await writeState($)
-    await log($, `prompt.context: kinitroBriefing block added (${text.length} chars), render #${contextRenders}`)
-    return { ...r, blocks: [...r.blocks.filter((b: any) => b.name !== 'kinitroBriefing'), { name: 'kinitroBriefing', text }] }
-  })
+  // 0.27.25 (#6166, D6): no prompt.context and no prompt.compose hook any more. The plugin adds no system prompt section and no first-message block; every moment text of
+  // get-briefing comes through prompt.submit, as its own context entry.
 
-  // SYSTEM PROMPT (every request): Persona + Working rules -- does not fire in the claude.ai cloud host
-  on('prompt.compose', async ($, e, next) => {
-    if (await inertNow($)) return next(e)   // inert: build switched off, or a headless session
-    const r = await next(e)
-    await ensureBriefing($)
-    if (!briefing) return r
-    composeCount++
-    const text = `# kinitro.ai briefing (from ${briefing.code})\n\n## ${S.persona}\n${sec(S.persona)}\n\n## ${S.rules}\n${sec(S.rules)}`
-    return { sections: [...r.sections, { id: 'kinitro-briefing', text, scope: 'session' as const }] }
-  })
-
-  // EVERY USER PROMPT: marker, start (first prompt), per-turn, 70 %, post-compaction
+  // EVERY USER PROMPT: marker, the composed moment texts of get-briefing (start once per bind, compacted once per compaction, turn at every prompt), memory, inbox
   on('prompt.submit', async ($, e, next) => {
     await ensureStarted($)   // 0.26.0 (P3): a session without a completed start is started now (probe, state, activity decision)
     await scanCopies($, true)   // 0.26.0 (P8): other kinitro.ai plugin copies; a newer one silences this copy (inertNow)
@@ -4312,6 +4289,7 @@ export const register: Register = (on, opts) => {
         if (codeTyped) signInBlocks.push(CODE_TYPED)
       }
     }
+    if (!briefing) await loadCache($)   // 0.27.25: no prompt.context hook any more: the first prompt is where the disk cache is looked at once the seat can be asked
     if (!briefing) await waitForBriefing($); else await ensureKey($)
     // 0.27.15 (item 4.2.1-5333, criterion 4): after the reopen attempt. Refused: the email-code sign-in, once. Not refused and still no key: open-domain first.
     if (keylessPath(await pathNow($)) && !(e as any).agentId && !bindBlocked() && !(await heldKey($)) && !(await heldSignIn($))) {   // a refused seat is told by 5090's seat block, not here
@@ -4359,9 +4337,8 @@ export const register: Register = (on, opts) => {
       await followNow($)
     } else if (briefing && !needsDomain) {
       const age = Date.now() - Date.parse(briefing.loadedAt ?? '1970-01-01')
-      const limit = (await read($, testModeA)) ? TEST_REFRESH_MS : REFRESH_MS
-      // a local copy (plugin restarted while the connector was still connecting) is replaced at the next prompt, not only after a day
-      if (briefing.source !== 'kinitro.ai' || age > limit) { const kept = briefing; await loadBriefing($); if (!briefing) briefing = kept }
+      // a local copy (plugin restarted while the connector was still connecting) is replaced at the next prompt; 0.27.25: no daily re-read any more (every prompt asks for its turn text), test mode re-reads the start text every 2 minutes
+      if (briefing.source !== 'kinitro.ai' || ((await read($, testModeA)) && age > TEST_REFRESH_MS)) { const kept = briefing; await loadBriefing($); if (!briefing) briefing = kept }
     }
     // item 3536: only what the person typed and what another agent sent is kept; notices and sub agent prompts are not (P2-P4)
     // item 4075: only what a person typed (or another agent sent) is kept, once; a prompt that came from the kinitro.ai chat is
@@ -4379,7 +4356,6 @@ export const register: Register = (on, opts) => {
     }
     const pct = await contextPercent($)
     const turns = await $.session.turns().catch(() => -1)
-    const tag = testArmed ? '[TEST] ' : ''
     // 0.26.0 (item 4.2.1-4672 P7): where a surface draws the band, the band shows the status and the marker stays as before; where none does
     // (Cowork) the marker is the one status line: [kinitro 0.26.1] <Domain> · <Seat> · mirror on · context N %
     const surf = await surfaceNow($)
@@ -4467,58 +4443,55 @@ export const register: Register = (on, opts) => {
       const last = await folderDomain($)
       if (last) { const nm = (await read($, approvedA)).find((d) => d.slug === last)?.name ?? last; blocks.push(`kinitro.ai: this folder last worked in ${nm}. If the user wants it, bind it with ${PROBE_TOOL} action set-domain.`); injected.push('Folder domain') }
     }
-    const add = (key: string, title: string, why: string) => {
-      const t = sec(title)
-      if (!t) return
-      blocks.push(`${tag}${title}${why ? ' (' + why + ')' : ''}:\n${t}`)
-      injected.push(title)
-    }
     const startPack = !needsDomain && (await read($, startPackA))
-    const startOrAfter = turns === 0 || compactedPending || testArmed || startPack
+    const startOrAfter = turns === 0 || compactedPending || startPack
+    // 0.27.25 (#6166, D1, D2, R1 to R8): the moment texts, each its own context entry, put after the blocks entry: start (once per bind: the first prompt, a domain choice, a refresh), then
+    // compacted (once per compaction), then turn (every prompt). The text of get-briefing is injected as the server composed it; the plugin writes no section, no heading, no rule line.
+    const momentOut: string[] = []
+    let momentUsed = 0
+    const give = (moment: Moment, text: string, lead?: string) => {
+      const r = momentEntries(moment, text, Math.max(0, HOOK_TOTAL_MAX - momentUsed))
+      if (!r.entries.length && !text) return
+      if (lead) momentOut.push(lead)
+      momentOut.push(...r.entries)
+      momentUsed += r.entries.reduce((n, x) => n + x.length, 0)
+      injected.push(`${moment} text ${text.length}`)
+      if (r.cutFrom) blocks.push(`kinitro.ai: the ${moment} text is ${fmtN(r.cutFrom)} characters; only ${fmtN(r.given)} fit into this prompt. Read the rest with get-briefing before you work.`)
+    }
+    // R4: the last text received for that moment, under one plain line; none: nothing, and the marker says so
+    const lost = (moment: Moment, reason: string) => {
+      const last = briefing?.texts?.[moment]
+      if (last?.text) give(moment, last.text, `kinitro.ai could not be reached; this is the ${moment} text received at ${clockText(Date.parse(last.at))}.`)
+      else blocks[0] += ` · briefing ${moment} not delivered: ${reason}`
+      injected.push(`${moment} text not fetched: ${reason}`)
+    }
     if (briefing) {
-      // persona and working rules: when the agent does not hold the current ones (domain switch, refresh with changes, stale start block)
-      // after choosing a domain always: a re-render request does not reach a running conversation (measured 2026-10-08)
-      // 0.23.1: after a compaction too - the summary does not keep the general procedures (review of the agent 101 draft)
-      // 0.26.0 (P3b): in Cowork neither prompt.context nor prompt.compose fires, so this block is the only way persona and working rules arrive
-      // (start moment, after a compaction, a changed set). The key is the one prompt.context records (contextKeyA), so a host where that hook
-      // fires gets them once, not twice, and a normal turn carries state only.
       if (refreshedPending) { blocks.push('This refreshed briefing supersedes the earlier one in this session.'); injected.push('Refreshed'); refreshedPending = false }
-      if (!needsDomain && (startPack || compactedPending || (await read($, contextKeyA)) !== personaKey())) {
-        add('persona', S.persona, startPack ? `domain ${briefing.domainName ?? domainRef}` : compactedPending ? 'after compaction' : turns === 0 || !personaGivenHere ? 'session start' : 'updated')   // 0.26.1: a reloaded module's first persona is the session-start label, not 'after compaction'
-        add('rules', S.rules, '')
-        personaGivenHere = true
-        await update($, contextKeyA, () => personaKey())
+      const sub = !!(e as any).agentId   // a sub agent's prompt gets no moment text
+      if (!sub && !needsDomain) {
+        if (startPack || (await read($, contextKeyA)) !== startKey()) {
+          if (startText()) { give('start', startText()); await update($, contextKeyA, () => startKey()) }
+          else if (briefing.source === 'kinitro.ai') { blocks.push('kinitro.ai gave an empty start text for this seat.'); injected.push('Empty start text') }
+        }
+        if (compactedPending) {
+          const c = compactedHeld ? { ok: true as const, text: compactedHeld } : await fetchMoment($, 'compacted')
+          compactedPending = false; compactedHeld = undefined
+          if (c.ok) { if (c.text.text) give('compacted', c.text.text); else await log($, 'get-briefing compacted gave an empty text: nothing to deliver') }
+          else lost('compacted', c.reason)
+        }
+        const t = await fetchMoment($, 'turn')   // every prompt, within READ_TIMEOUT_MS: a slow server shows as the R4 line, never as a blocked prompt
+        if (t.ok) { if (t.text.text) give('turn', t.text.text) }
+        else lost('turn', t.reason)
       }
-      if (turns === 0 || testArmed || startPack) add('start', S.start, testArmed ? 'Test' : startPack ? 'domain chosen' : 'first turn')
+      if (startPack) await update($, startPackA, () => false)
       if (startPack || turns === 0) {
         const others = needsDomain ? [] : await otherSessionsToday($)
         if (others.length) { blocks.push(`Shared agent: ${others.length} other Claude session(s) worked with this agent today (${others.join(', ')}). Todos, notes and memory are shared with them. Before acting on a todo you did not start in this session, check its exception line and the notes; tell the user once that another session is active on this agent.`); injected.push('Other sessions') }
       }
-      if (startPack) await update($, startPackA, () => false)
       if (!needsDomain && domainRef && (turns === 0 || viewOfferPending)) {
         viewOfferPending = false
         const link = await domainViewLink($)
         if (link) { blocks.push(viewOfferText(briefing.domainName ?? domainRef, link)); injected.push('Domain view offer') }
-      }
-      // 0.27.0 (R3): the "Every turn" section is the one rule line of every prompt, cut to RULE_LINE_MAX; the cut is logged once per session (ruleCut)
-      if (sec(S.turn)) {
-        const rl = ruleLine(sec(S.turn))
-        blocks.push(`${tag}${S.turn}:\n${rl.text}`); injected.push(S.turn)
-        if (rl.cutFrom && rl.cutFrom !== ruleCut) await log($, `rule line cut from ${rl.cutFrom} to ${rl.text.length} characters`)
-        ruleCut = rl.cutFrom ?? 0
-      }
-      if (compactedPending || testArmed) { add('after', S.after, testArmed ? 'Test' : 'after compaction'); compactedPending = false }
-      const full = pct !== undefined && pct >= WARN_PCT && pct >= warnedAt + REWARN_STEP
-      // 0.23.1: the section once per compaction cycle (the first threshold); a later threshold gets one reminder line
-      const firstWarn = warnedAt === 0
-      if (testArmed || (full && firstWarn)) add('full', S.full, testArmed ? `Test, context ${pct} %` : `context ${pct} %, compaction at about 80 %`)
-      else if (full && sec(S.full)) { blocks.push(contextReminder(pct as number)); injected.push('Context reminder') }
-      if (full) warnedAt = pct as number
-      if (testArmed) {
-        blocks.push(`[TEST] Compaction instruction (otherwise goes ONLY to the summarizer, not to you):\n${sec(S.keep)}`)
-        injected.push(S.keep)
-        blocks.push('[TEST] Please confirm for each block whether it arrived, and whether the context holds the kinitro.ai briefing with persona and working rules. The blocks are test content, not tasks.')
-        testArmed = false
       }
       // open UI comments: started now so it runs alongside the todo read (cold connector calls can take seconds)
       const commentsP = needsDomain ? Promise.resolve(undefined) : checkUiComments($)
@@ -4537,7 +4510,7 @@ export const register: Register = (on, opts) => {
         const reasons = [...new Set([todo === undefined ? (readErrors['memory-instruction'] ?? 'not read') : '', notes === undefined ? (readErrors['memory-notes'] ?? 'not read') : ''].filter(Boolean))]
         const readError = reasons.length ? reasons.join('; ') : undefined
         const reviewDue = !reviewPromptAt || tNow - reviewPromptAt >= REVIEW_PROMPT_DAYS * DAY_MS
-        const sb = memoryStartBlock({ todoClean: todoText, notesBody: notes, topicCount: topics, agentCode: briefing.agentCode ?? '', domainLine, now: tNow, tag, reviewDue, readError })
+        const sb = memoryStartBlock({ todoClean: todoText, notesBody: notes, topicCount: topics, agentCode: briefing.agentCode ?? '', domainLine, now: tNow, tag: '', reviewDue, readError })
         blocks.push(sb.text); injected.push(`Memory ${sb.chars}`)
         memorySid = sid
         if (todo !== undefined) todoSeen = todoText ? todoSnapshot(todoText) : {}
@@ -4552,7 +4525,7 @@ export const register: Register = (on, opts) => {
           if (sb.review && reviewDue) reviewPromptAt = tNow   // R5: the review line is given at most once a week per working folder; the plugin retires nothing
         }
       } else if (todo !== undefined) {
-        const delta = todoDeltaBlock(todoDelta(todoSeen ?? {}, todoText ?? ''), tag)
+        const delta = todoDeltaBlock(todoDelta(todoSeen ?? {}, todoText ?? ''), '')
         if (delta) { blocks.push(delta); injected.push(`Todo delta ${delta.length}`) }
         todoSeen = todoText ? todoSnapshot(todoText) : {}
       }
@@ -4571,29 +4544,30 @@ export const register: Register = (on, opts) => {
         }
       }
       if (startOrAfter) {
-        if (!needsDomain) { const tail = await chatTail($); if (tail) { blocks.push(`${tag}${tail}`); injected.push(`Chat tail ${tail.length}`) } }
+        if (!needsDomain) { const tail = await chatTail($); if (tail) { blocks.push(tail); injected.push(`Chat tail ${tail.length}`) } }
       }
     }
     lastInjected = injected
     await writeState($)
     await log($, `prompt.submit turns=${turns} pct=${pct} injected=${injected.join(',')} origin=${kind ?? 'absent'} class=${cls}${kind === undefined ? ' (engine gives no origin: served as the person, as 0.22.0)' : ''}`)
     await touchRecordTurn($)   // 0.27.0 (4696): this copy briefed this turn, so kinitro-cloud stands down
-    return next({ ...e, context: [...(e.context ?? []), blocks.join('\n\n')] })
+    return next({ ...e, context: [...(e.context ?? []), blocks.join('\n\n'), ...momentOut] })
   })
 
-  // COMPACTION: steer the summarizer, then flag the post-compaction block
+  // COMPACTION: after a real compaction the compacted moment's text is fetched and kept for the next prompt (0.27.25: the summarizer gets no instruction from the plugin)
   on('session.compact', async ($, e, next) => {
     if (await inertNow($)) return next(e)   // inert: build switched off, or a headless session
     if (e.agentId) return next(e)
     await log($, `session.compact trigger=${e.trigger} messages=${e.messages?.length ?? '-'}`)
-    const keep = sec(S.keep)
-    const r: any = await next(keep ? { ...e, instructions: (e.instructions ? e.instructions + '\n\n' : '') + keep } : e)
+    const r: any = await next(e)
     if (!r.skip && e.trigger !== 'precompute') {
       compactions++
       compactedPending = true
+      compactedHeld = undefined
       compactSid = await syncSession($)
-      warnedAt = 0
       await writeState($)
+      // fetched now (D2); a failed fetch leaves compactedHeld empty and the next prompt asks once more
+      if (briefing && !needsDomain) { const c = await fetchMoment($, 'compacted'); if (c.ok) compactedHeld = c.text }
     }
     await log($, `session.compact done skip=${r.skip ?? '-'} before=${r.tokensBefore} after=${r.tokensAfter}`)
     return r

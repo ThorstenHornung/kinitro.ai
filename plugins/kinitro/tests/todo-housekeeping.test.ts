@@ -1,6 +1,6 @@
 import { describe, expect } from 'claude-code/testing'
 import { test } from './kit'
-import { CHAT_TAIL_BEGIN, CHAT_TAIL_END, chatTailBlock, contextReminder, memoryStartBlock, parseTodos, todoAgeMs, todoDelta, todoDeltaBlock, todoPushLine, todoSnapshot } from '../hooks/register'
+import { CHAT_TAIL_BEGIN, CHAT_TAIL_END, chatTailBlock, memoryStartBlock, parseTodos, todoAgeMs, todoDelta, todoDeltaBlock, todoPushLine, todoSnapshot } from '../hooks/register'
 import { makeWorld, probe, sf, kst } from './world'
 
 // 0.23.1 (PO 2026-10-16): todo housekeeping, chat tail. 0.27.0 (item 4.2.1-4316): the todos come in full once per context in the start block (R1), every other prompt carries the delta only (R3)
@@ -93,7 +93,7 @@ describe('todo list through prompt.submit', () => {
     expect(seen[1]).not.toContain('Your kinitro memory')
     expect(seen[1]).not.toContain(LONG(1))
     expect(seen[1]).not.toContain('Todos changed since your last turn')
-    expect(seen[1]).toContain('Every turn:')
+    expect(seen[1]).toContain('turn-text of name-agent-beta')   // 0.27.25: the turn text of get-briefing, as the server composed it
     cur = list2; turns.n = 2
     await $.prompt.submit({ text: 'three' } as any)
     expect(seen[2]).toContain('Todos changed since your last turn:\nnew 3. third, new')
@@ -174,15 +174,9 @@ describe('todo list through prompt.submit', () => {
   })
 })
 
-describe('compaction cycle (review of the agent 101 draft)', () => {
-  // every section served as given in the agent node's instruction set (0.23.6); the postcompaction text carries the
-  // included Agent 101 with its Context nearly full and Compaction instruction headings
-  const G = [
-    { type: 'instruction-persona', source: 'node', text: 'PERSONA-TEXT' },
-    { type: 'instruction-standing', source: 'aiagent', text: 'RULES-TEXT' },
-    { type: 'instruction-preturn-continue', source: 'aiagent', text: 'TURN-TEXT' },
-    { type: 'instruction-postcompaction', source: 'aiagent', text: 'AFTER-TEXT\n\n## Context nearly full\nFULL-TEXT\n\n## Compaction instruction\nKEEP-TEXT' },
-  ]
+describe('compaction cycle (0.27.25: the compacted text of get-briefing)', () => {
+  // the three moment texts as the server composes them; the plugin injects each as given
+  const TEXTS: Record<string, string> = { start: 'START-TEXT with PERSONA and RULES', compacted: 'AFTER-TEXT', turn: 'TURN-TEXT' }
   const mk = (on: any, ctx: { pct: number; turns: number }, seen: string[]) => {
     on('session.turns', async () => ({ value: ctx.turns }))
     on('session.usage', async () => ({ value: { context: { percent: ctx.pct } } }))
@@ -191,47 +185,45 @@ describe('compaction cycle (review of the agent 101 draft)', () => {
     return makeWorld(on, {
       files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S8',
       verbs: {
-        'get-briefing': () => ({ result: JSON.stringify({ status: 'ok', instructions: G }) }),
+        'get-briefing': (a: any) => ({ result: JSON.stringify({ status: 'ok', moment: a.moment, text: TEXTS[String(a.moment)] }) }),
         'load-node-content': () => ({ result: JSON.stringify({ contentTypeCode: 'other', body: null }) }),
       },
     })
   }
   const compact = ($: any) => $.session.compact({ trigger: 'auto', messages: [{ role: 'user', text: 'a', toolUses: [] }, { role: 'assistant', text: 'b', toolUses: [] }] })
 
-  test('after a compaction persona and working rules come again with the After compaction section', async ($, on) => {
+  test('after a compaction the compacted text comes once; the start text does not come again', async ($, on) => {
     const seen: string[] = [], ctx = { pct: 10, turns: 0 }
     mk(on, ctx, seen)
     await probe($, 'reload')
     await $.prompt.submit({ text: 'one' } as any)
+    expect(seen[0]).toContain('START-TEXT with PERSONA and RULES')
     ctx.turns = 3
     await $.prompt.submit({ text: 'two' } as any)
-    expect(seen[1]).not.toContain('RULES-TEXT')
+    expect(seen[1]).not.toContain('START-TEXT')
+    expect(seen[1]).toContain('TURN-TEXT')
     await compact($)
     ctx.turns = 4
     await $.prompt.submit({ text: 'three' } as any)
-    expect(seen[2]).toContain('PERSONA-TEXT')
-    expect(seen[2]).toContain('RULES-TEXT')
     expect(seen[2]).toContain('AFTER-TEXT')
+    expect(seen[2]).toContain('TURN-TEXT')
+    expect(seen[2]).not.toContain('START-TEXT')
     ctx.turns = 5
     await $.prompt.submit({ text: 'four' } as any)
-    expect(seen[3]).not.toContain('RULES-TEXT')
     expect(seen[3]).not.toContain('AFTER-TEXT')
+    expect(seen[3]).not.toContain('START-TEXT')
   })
 
-  test('Context nearly full: the section once per cycle at the first threshold, later thresholds one line', async ($, on) => {
+  test('no context warning any more: at 71, 76 and 81 % nothing is added (0.27.25)', async ($, on) => {
     const seen: string[] = [], ctx = { pct: 50, turns: 2 }
     mk(on, ctx, seen)
     await probe($, 'reload')
     ctx.pct = 71; await $.prompt.submit({ text: 'a' } as any)
     ctx.pct = 76; await $.prompt.submit({ text: 'b' } as any)
     ctx.pct = 81; await $.prompt.submit({ text: 'c' } as any)
-    expect(seen[0]).toContain('FULL-TEXT')
-    expect(seen[1]).not.toContain('FULL-TEXT')
-    expect(seen[1]).toContain(contextReminder(76))
-    expect(seen[2]).toContain(contextReminder(81))
-    await compact($)
-    ctx.pct = 72; ctx.turns = 6; await $.prompt.submit({ text: 'd' } as any)
-    expect(seen[3]).toContain('FULL-TEXT')
+    for (const t of seen) { expect(t).not.toMatch(/nearly full|compaction at about|compact now/i) }   // the marker line still shows `context N %`; no sentence is added to it
+    expect(seen[1]).toContain('TURN-TEXT')
+    expect(seen[1]).not.toContain('START-TEXT')
   })
 })
 

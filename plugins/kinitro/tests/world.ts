@@ -67,7 +67,9 @@ export function makeWorld(on: any, w: Omit<World, 'calls' | 'prefixes' | 'sent'>
     if (verb === 'get-briefing') {
       // get-briefing answers `instructions` on every answer (the fallback that read the agent node by code is withdrawn); the texts name the seat of the bound domain
       const seat = `name-agent-${String(e.domainRef ?? 'beta')}`
-      return out({ status: 'ok', instructions: ['instruction-persona', 'instruction-standing', 'instruction-coldstart', 'instruction-preturn-continue', 'instruction-postcompaction'].map((type) => ({ type, source: 'node', text: `${type} of ${seat}` })) })
+      // 0.27.25 (#6166): the plugin reads ONLY `text`, the composed text of the moment (the server's render per moment); the old `instructions` list stays in the answer to show it is ignored
+      const moment = String(e.moment ?? 'start')
+      return out({ status: 'ok', moment, text: `${moment}-text of ${seat}`, instructions: ['instruction-persona', 'instruction-standing', 'instruction-coldstart', 'instruction-preturn-continue', 'instruction-postcompaction'].map((type) => ({ type, source: 'node', text: `${type} of ${seat}` })) })
     }
     if (verb === 'load-node-content') {
       if (e.node === undefined && /^memory-/.test(String(e.contentTypeCode))) return out({ status: 'not_found', contentTypeCode: e.contentTypeCode, reason: `Your ${e.contentTypeCode} set is empty or not written yet.` })

@@ -1,87 +1,54 @@
 import { expect } from 'claude-code/testing'
 import { test } from './kit'
-import { composeSections, instructionSet, noAgentNodeText } from '../hooks/register'
+import { noAgentNodeText } from '../hooks/register'
 import { makeWorld, probe, sf, kst } from './world'
 
-// 0.23.5/0.23.6 (PO 16.10.2026): the bind loads only the agent node's instruction set from get-briefing `instructions`
-// (composed server-side: AIAgent first, then the agent node; persona: the node's replaces the AIAgent's), injected as given.
-// No domain edge is read; no instruction-agent101 entry is expected or cut.
+// 0.27.25 (item 4.2.1-6166, D1): the bind reads the start moment's composed text (`text` of get-briefing) and nothing else for content: the `instructions` list an answer may
+// still carry is ignored. No domain edge is read. (Before 0.27.25 these tests covered the instruction set and the seven sections the plugin composed from it.)
 
 type Slot = { type: string; source: string; text: string }
-const gb = (instructions: Slot[] | undefined) => () => ({ result: JSON.stringify({ status: 'ok', situation: 'ColdStart', text: 'composed', instructions }) })
-const none = (type: string): Slot => ({ type, source: 'none', text: '' })
+const gbText = (text: string, extra: Record<string, unknown> = {}) => () => ({ result: JSON.stringify({ status: 'ok', situation: 'ColdStart', text, ...extra }) })
 const mk = (on: any, verbs: Record<string, (a: Record<string, unknown>) => unknown>) =>
   makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'S9', verbs })
 const cacheOf = (w: any) => [...w.files.entries()].find(([k, v]: [string, string]) => k.endsWith('.json') && v.includes('"source":"kinitro.ai"'))?.[1] ?? ''
-const parse = (b: string) => Object.fromEntries(b.split(/^## /m).filter(Boolean).map((p) => { const [h, ...r] = p.split('\n'); return [h.trim(), r.join('\n').trim()] }))
+const logOf = (w: any) => w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
+const KEY = 'kss_' + 'A'.repeat(43)
 
-test('the agent node persona binds', async ($, on) => {
-  const w = mk(on, { 'get-briefing': gb([{ type: 'instruction-persona', source: 'node', text: 'NODE-PERSONA' }, none('instruction-standing')]) })
+test('the composed start text binds and is the start text of the briefing', async ($, on) => {
+  const w = mk(on, { 'get-briefing': gbText('COMPOSED-START-TEXT') })
   await probe($, 'reload')
-  expect(cacheOf(w)).toContain('NODE-PERSONA')
+  expect(JSON.parse(cacheOf(w)).texts.start.text).toBe('COMPOSED-START-TEXT')
   expect(w.sent.some((s) => s.verb === 'list-edges')).toBe(false)
-  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').toContain('instruction-persona (node)')
+  expect(logOf(w)).toContain('start text 19 chars')
 })
 
-test('an AIAgent-only persona binds', async ($, on) => {
-  const w = mk(on, { 'get-briefing': gb([{ type: 'instruction-persona', source: 'aiagent', text: 'AI-PERSONA' }]) })
-  await probe($, 'reload')
-  expect(cacheOf(w)).toContain('AI-PERSONA')
-  expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').toContain('instruction-persona (aiagent)')
-})
-
-test('a type missing on both tiers is left out; the bind holds when another part has text', async ($, on) => {
-  const w = mk(on, { 'get-briefing': gb([none('instruction-persona'), { type: 'instruction-standing', source: 'aiagent+node', text: 'AI-RULES\n\nNODE-RULES' }]) })
+test('the instructions list of an answer is ignored: no content is read from it', async ($, on) => {
+  const slots: Slot[] = [{ type: 'instruction-persona', source: 'node', text: 'OLD-NODE-PERSONA' }, { type: 'instruction-standing', source: 'aiagent', text: 'OLD-RULES' }]
+  const w = mk(on, { 'get-briefing': gbText('ONLY-THIS', { instructions: slots, agent101: 'OLD-101', generalBriefing: 'OLD-GENERAL' }) })
   await probe($, 'reload')
   const c = cacheOf(w)
-  expect(c).toContain('AI-RULES')
-  expect(c).not.toContain('## Persona')
-  expect(await probe($, 'status')).toContain('persona from none')
-})
-
-test('each type is injected as given; an instruction-agent101 entry is ignored', () => {
-  const start = 'Expanded Agent 101\n\n## Working rules\n- 101 rule\n\n## Context nearly full\nFULL\n\n## Compaction instruction\nKEEP'
-  const set = instructionSet({ instructions: [
-    { type: 'instruction-agent101', source: 'aiagent', text: '## Working rules\n- OLD 101 rule\n\n## Persona\nGeneric' },
-    { type: 'instruction-persona', source: 'node', text: 'Jane' },
-    { type: 'instruction-standing', source: 'aiagent+node', text: '- ai rule\n\n- own rule' },
-    { type: 'instruction-coldstart', source: 'aiagent', text: start }, none('instruction-postcompaction')] })!
-  const s = composeSections(set, parse)
-  expect(s['Persona']).toBe('Jane')
-  expect(s['Working rules']).toBe('- ai rule\n\n- own rule')
-  expect(s['Session start']).toBe(start)
-  expect(s['After compaction']).toBe(undefined)
-  expect(s['Context nearly full']).toBe('FULL')
-  expect(s['Compaction instruction']).toBe('KEEP')
-  expect(JSON.stringify(s)).not.toContain('OLD 101 rule')
-  expect(JSON.stringify(s)).not.toContain('Agent-specific')
-  expect(instructionSet({ text: 'old api' })).toBe(undefined)
+  expect(c).toContain('ONLY-THIS')
+  for (const old of ['OLD-NODE-PERSONA', 'OLD-RULES', 'OLD-101', 'OLD-GENERAL']) expect(c).not.toContain(old)
+  expect(await probe($, 'status')).not.toContain('persona from')
 })
 
 test('a domain without an agent node is refused with a plain message', async ($, on) => {
   const w = mk(on, { 'list-domains': () => ({ result: JSON.stringify({ domains: [{ id: 'dom-beta', slug: 'beta', approved: true }] }) }) })
   await probe($, 'reload')
-  const log = w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
-  expect(log).toContain(noAgentNodeText('beta'))
+  expect(logOf(w)).toContain(noAgentNodeText('beta'))
   expect(noAgentNodeText('beta')).toContain('has no agent node; add one')
   expect(w.sent.some((s) => s.verb === 'get-briefing')).toBe(false)
 })
 
-const gbRaw = (text: string, instructions: Slot[] | undefined = []) => () => ({ result: JSON.stringify({ status: 'ok', situation: 'ColdStart', text, instructions }) })
-const logOf = (w: any) => w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? ''
-const KEY = 'kss_' + 'A'.repeat(43)
-
-test('no message names general-procedures, also when nothing is found', async ($, on) => {
-  const w = mk(on, { 'get-briefing': gbRaw('', [none('instruction-persona')]) })
+test('no message names general-procedures, also when the start text is empty', async ($, on) => {
+  const w = mk(on, { 'get-briefing': gbText('') })
   const st = await probe($, 'reload') + (await probe($, 'status'))
-  const log = logOf(w)
-  expect(log).toContain('no briefing yet')
-  expect(log + st).not.toContain('general-procedures')
+  expect(logOf(w) + st).not.toContain('general-procedures')
   expect(w.sent.some((s) => s.verb === 'list-edges')).toBe(false)
 })
 
-// #5930 T1 (case A): a get-briefing call that fails is no "no instructions yet"; its real error reaches the status and the log
-test('T1: a failing get-briefing shows its own error, not "has no instructions yet"', async ($, on) => {
+// #5930 T1 (case A): a get-briefing call that fails is no "no instructions"; its real error reaches the status and the log
+test('T1: a failing get-briefing shows its own error, not "no instructions"', async ($, on) => {
   // the test host turns an error answer into a deny (no server resolved in this world); the plugin's message carries the real error text either way
   const w = mk(on, { 'get-briefing': () => ({ result: `payload too large (${KEY})`, isError: true }) })
   await probe($, 'reload')
@@ -89,68 +56,62 @@ test('T1: a failing get-briefing shows its own error, not "has no instructions y
   const log = logOf(w)
   expect(st).toMatch(/MISSING \(get-briefing failed: .*payload too large/)
   expect(log).toMatch(/get-briefing failed: .*payload too large/)
-  expect(st + log).not.toContain('has no instructions yet')
+  expect(st + log).not.toContain('no instructions')
   expect(st + log).not.toContain(KEY)
   expect(cacheOf(w)).toBe('')
 })
 
-// T2 (case B): an answer that is not JSON (cut off) is "not readable", with its first 200 characters and no key
-test('T2: an answer that is not readable says so, with its first 200 characters and no key', async ($, on) => {
+// T2 (R5): an answer that is not JSON (cut off) is "not JSON", with its length and first 200 characters and no key
+test('T2: an answer that is not JSON says so, with its length and first 200 characters and no key', async ($, on) => {
   const w = mk(on, { 'get-briefing': () => ({ result: `{"status":"ok","text":"${'x'.repeat(300)} ${KEY}` }) })
   await probe($, 'reload')
   const st = await probe($, 'status')
   const log = logOf(w)
-  expect(st).toContain('briefing answer not readable')
-  expect(log).toContain('briefing answer not readable')
-  expect(st + log).not.toContain('has no instructions yet')
+  expect(st).toMatch(/briefing answer is not JSON \(\d+ characters\): /)
+  expect(log).toContain('briefing answer is not JSON')
+  expect(st + log).not.toContain('no instructions')
   expect(st + log).not.toContain(KEY)
   expect(st).toContain('x'.repeat(100))
   expect(st).not.toContain('x'.repeat(201))
 })
 
-// T3 (case C): typed slots empty, text present: the composed text is the briefing, and the bind holds
-test('T3: all typed slots empty but text present: set-domain binds with the text as the briefing', async ($, on) => {
+// T3: a long start text is the start text; the bind holds
+test('T3: a 5000 character start text binds with that text as the start text', async ($, on) => {
   const text = 'T'.repeat(5000)
-  const w = mk(on, { 'get-briefing': gbRaw(text, [none('instruction-persona'), none('instruction-standing')]) })
+  const w = mk(on, { 'get-briefing': gbText(text) })
   const r = JSON.parse(await probe($, 'set-domain', { domain: 'beta' }))
   expect(r.bound).toBe(true)
-  const cached = JSON.parse(cacheOf(w))
-  expect(cached.raw).toBe(text)
-  expect(logOf(w)).toContain('briefing from get-briefing text (no typed instructions)')
+  expect(r.warning).toBeUndefined()
+  expect(JSON.parse(cacheOf(w)).texts.start.text).toBe(text)
 })
 
-// T4: everything empty: the bind holds with an empty briefing, as the server help documents
-test('T4: instructions and text empty: set-domain binds with an empty briefing and a warning', async ($, on) => {
-  const w = mk(on, { 'get-briefing': gbRaw('', []) })
+// T4 (R5): status ok with an empty start text: the bind holds with an empty start text and says exactly that
+test('T4: an ok answer with an empty start text: set-domain binds with the warning "kinitro.ai gave an empty start text for this seat"', async ($, on) => {
+  const w = mk(on, { 'get-briefing': gbText('') })
   const r = JSON.parse(await probe($, 'set-domain', { domain: 'beta' }))
   expect(r.bound).toBe(true)
-  expect(JSON.parse(cacheOf(w)).raw).toBe('')
-  expect(logOf(w)).toContain('no briefing yet')
+  expect(r.warning).toContain('kinitro.ai gave an empty start text for this seat')
+  expect(JSON.parse(cacheOf(w)).texts.start.text).toBe('')
+  expect(logOf(w)).toContain('kinitro.ai gave an empty start text for this seat')
+  expect(r.warning + logOf(w)).not.toContain('no instructions')
   expect(await probe($, 'status')).not.toContain('MISSING')
 })
 
-// T5 (regression): a normal answer with the typed slots binds as before; the text does not replace them
-test('T5: typed slots present: they are the briefing, the text is not used', async ($, on) => {
-  const w = mk(on, { 'get-briefing': gbRaw('COMPOSED-TEXT', [{ type: 'instruction-persona', source: 'node', text: 'NODE-PERSONA' }]) })
-  const r = JSON.parse(await probe($, 'set-domain', { domain: 'beta' }))
-  expect(r.bound).toBe(true)
-  expect(cacheOf(w)).toContain('NODE-PERSONA')
-  expect(cacheOf(w)).not.toContain('COMPOSED-TEXT')
-})
-
-test('an API without the instruction set (answer has no instructions array) is "not readable"; no call names a node code (0.27.0, R11)', async ($, on) => {
+// T5: an answer with no `text` and no `instructions` at all is the same empty start text, not a failure
+test('T5: an answer with only status ok is an empty start text, not "not readable" and not "no instructions"', async ($, on) => {
   const w = mk(on, { 'get-briefing': () => ({ result: JSON.stringify({ status: 'ok' }) }) })
   await probe($, 'reload')
   expect(w.sent.some((s) => s.verb === 'load-node-content')).toBe(false)
   expect(w.sent.some((s) => 'nodeCode' in s.args)).toBe(false)
-  expect(logOf(w)).toContain('briefing answer not readable')
-  expect(logOf(w)).not.toContain('has no instructions yet')
+  expect(logOf(w)).toContain('kinitro.ai gave an empty start text for this seat')
+  expect(logOf(w)).not.toContain('not JSON')
+  expect(logOf(w)).not.toContain('no instructions')
 })
 
 // #5930 T6: a get-briefing error answer that is JSON ({ status: 'error', message }) reaches the status and the log as exactly
 // "get-briefing failed: <message>", key masked. The test host turns a tool.call isError answer into a deny (T1), so the JSON answer is
 // delivered unwrapped the way the direct route does: tool.call is denied, no own tool is listed, and $.mcp.call answers the error content.
-test('T6: a JSON error answer from get-briefing shows its own message, not "has no instructions yet"', async ($, on) => {
+test('T6: a JSON error answer from get-briefing shows its own message, not "no instructions"', async ($, on) => {
   const message = `briefing store unavailable for session ${KEY}; retry later`
   const answer = JSON.stringify({ status: 'error', error: 'briefing_unavailable', message })
   const w = mk(on, { 'get-briefing': () => ({ result: answer, isError: true }) })
@@ -165,7 +126,7 @@ test('T6: a JSON error answer from get-briefing shows its own message, not "has 
   expect(log).toContain(`briefing FAILED: ${exact}\n`)
   expect(log).toContain(`Z ${exact}\n`)
   expect(st).toContain(exact)
-  expect(st + log).not.toContain('has no instructions yet')
+  expect(st + log).not.toContain('no instructions')
   expect(st + log).not.toContain(KEY)
   expect(st + log).not.toContain('denied:')
   expect(cacheOf(w)).toBe('')

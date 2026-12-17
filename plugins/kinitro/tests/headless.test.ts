@@ -143,7 +143,7 @@ describe('headless rule and wake tool (item 4.2.1-4672 P1, P2)', () => {
     await $.session.start({ isInteractive: false, surface: null, cwd: '/w/b' } as any).catch(() => undefined)
     expect(registered).toEqual(['wake'])
     const r = await wake($, 'on')
-    expect(textOf(r)).toContain('instruction-persona of')   // the briefing text, since no further prompt may come
+    expect(textOf(r)).toContain('start-text of')   // the start text of get-briefing, since no further prompt may come
     expect(registered).toContain('probe')
     await $.prompt.submit({ text: 'work', origin: { kind: 'composer' } } as any)
     expect(seen.join('\n')).toContain('kinitro')

@@ -41,7 +41,7 @@ function serve(srv: Srv, verb: string, a: Record<string, unknown>) {
   if (verb === 'current-seat') return answer({ domain: { id: 'dom-beta', name: 'Beta' }, agentNode: { id: 'agent-chosen' }, approved: [{ slug: 'beta', name: 'Beta' }] })
   if (verb === 'list-domains') return answer({ domains: ['alpha', 'beta'].map((d) => ({ id: `dom-${d}`, slug: d, approved: true, defaultAgentNodeId: `agent-${d}` })) })
   if (verb === 'get-node') return answer({ code: `code-${a.nodeId}`, name: `name-${a.nodeId}` })
-  if (verb === 'get-briefing') return answer({ status: 'ok', agentNodeId: 'agent-chosen', instructions: [{ type: 'instruction-persona', source: 'node', text: 'PERSONA' }, { type: 'instruction-standing', source: 'node', text: 'RULES' }, { type: 'instruction-coldstart', source: 'node', text: 'START' }] })
+  if (verb === 'get-briefing') return answer({ status: 'ok', agentNodeId: 'agent-chosen', text: a.moment === 'turn' ? 'TURN' : 'PERSONA RULES START' })
   if (verb === 'mirror-messaging') { if (a.action === 'append') srv.mirrored.push(a); return answer({ status: 'ok', rowIds: [1] }) }
   return answer({ status: 'ok' })
 }
@@ -192,7 +192,7 @@ describe('device sign-in (criteria 1-9)', () => {
     const s = signIns(srv)
     expect(s).toHaveLength(1)
     expect(s[0]!.server).toBe('kinitro_device')
-    expect(s[0]!.args).toEqual({ email: EMAIL, deviceLabel: 'WS-1', clientName: 'Claude Code, kinitro 0.27.24' })
+    expect(s[0]!.args).toEqual({ email: EMAIL, deviceLabel: 'WS-1', clientName: 'Claude Code, kinitro 0.27.25' })
     expect(w.sent.filter((x) => x.verb === 'open-domain')).toHaveLength(0)
     // the model's call carries the held key (the plugin adds it), and the answer is the plugin's pending result
     const r: any = await ($ as any).tool.call({ tool: `${DEV}current-seat` })
