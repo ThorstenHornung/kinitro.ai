@@ -18,7 +18,7 @@ const KEY_LOST = (why: string) => `The session key was lost and could not be ren
 type Srv = {
   minted: string[]; n: number; working: Record<string, { domain: string; agent: string }>
   opened: Array<string | undefined>; retired: Set<string>; seatGone: Set<string>; failOpen: number; refuseOpen: number
-  renews: unknown[]; renewSame: boolean   // 0.27.25 (#6166): the `renew` argument of every open-domain; does the server keep the session record for it
+  openArgs: Array<Record<string, unknown>>; misplaced: number; refuseCode?: string   // 0.27.25 (#6166): every open-domain's arguments; calls the server refused for a key outside domainRef; the code a refused open-domain answers
 }
 const ok = (v: unknown) => ({ result: JSON.stringify(v) })
 const refuse = (v: unknown) => ({ result: JSON.stringify(v), isError: true })
@@ -46,24 +46,29 @@ function server(srv: Srv): Record<string, (a: Record<string, unknown>) => unknow
     'list-agents': (a) => gate(a, { status: 'ok', agents: dom(a) === 'beta' ? SEATS.map((s) => ({ agent: s.name.toLowerCase(), displayName: s.name, seatId: s.id, anchorDomain: 'beta', hasActiveSession: false })) : [{ agent: 'default', displayName: 'Default', seatId: defaultAgent(dom(a)) }], count: 2 }),
     'open-domain': (a) => {
       srv.opened.push(a.agent as string | undefined)
-      srv.renews.push(a.renew)
+      srv.openArgs.push(a)
       if (srv.failOpen > 0) { srv.failOpen--; return { result: 'fetch failed', isError: true } }   // a transport failure: no JSON answer, the plugin sees only the text
-      if (srv.refuseOpen > 0) { srv.refuseOpen--; return refuse({ status: 'error', code: 'grant_unavailable', message: 'x' }) }
+      if (srv.refuseOpen > 0) { srv.refuseOpen--; return refuse({ status: 'error', code: srv.refuseCode ?? 'grant_unavailable', message: 'x' }) }
       const d = String(a.domain ?? '').replace(/^dom-/, '')
       const agent = String(a.agent ?? defaultAgent(d))
       if (a.agent !== undefined && srv.retired.has(String(a.agent))) return refuse({ status: 'error', code: 'agent_not_allowed', message: 'This agent node does not belong to that domain.' })
       if (keyed(a)) { srv.working[String(a.domainRef)] = { domain: d, agent }; return ok({ status: 'moved', domain: { id: `dom-${d}` }, agentNode: { id: agent, name: seatName(agent) } }) }
       const k = `kss_rec${++srv.n}X`
       srv.minted.push(k); srv.working[k] = { domain: d, agent }
-      return ok({ status: 'approved', domain: { id: `dom-${d}`, name: d }, agentNode: { id: agent, name: seatName(agent) }, sessionKey: k, ...(a.renew !== undefined ? { renewed: srv.renewSame } : {}) })
+      return ok({ status: 'approved', domain: { id: `dom-${d}`, name: d }, agentNode: { id: agent, name: seatName(agent) }, sessionKey: k })
     },
     'get-node': (a) => gate(a, { code: `code-${a.nodeId}`, name: SEATS.some((s) => s.id === a.nodeId) ? seatName(String(a.nodeId)) : `name-${a.nodeId}` }),
     'get-briefing': (a) => gate(a, { status: 'ok', text: a.moment === 'turn' ? 'TURN' : 'PERSONA' }),
   }
+  // 0.27.25 (#6166): as the server does (McpCallHandler HoldsMisplacedKey): a session key in any argument but domainRef is refused before the verb runs
+  const misplacedKey = (a: Record<string, unknown>) => Object.entries(a).some(([k, v]) => k !== 'domainRef' && typeof v === 'string' && v.startsWith('kss_'))
   for (const v of ['open-page', 'load-node-content', 'mirror-messaging', 'read-chat-tail', 'search-memory', 'find-nodes', 'list-ui-comments', 'list-nodes']) verbs[v] = (a) => gate(a, { status: 'ok' })
-  return verbs
+  return Object.fromEntries(Object.entries(verbs).map(([name, f]) => [name, (a: Record<string, unknown>) => {
+    if (misplacedKey(a)) { srv.misplaced++; return refuse({ status: 'error', code: 'session_key_misplaced', message: 'A session key goes only in domainRef.' }) }
+    return f(a)
+  }]))
 }
-const newSrv = (x: Partial<Srv> = {}): Srv => ({ minted: [], n: 0, working: {}, opened: [], retired: new Set([RETIRED]), seatGone: new Set(), failOpen: 0, refuseOpen: 0, renews: [], renewSame: true, ...x })
+const newSrv = (x: Partial<Srv> = {}): Srv => ({ minted: [], n: 0, working: {}, opened: [], retired: new Set([RETIRED]), seatGone: new Set(), failOpen: 0, refuseOpen: 0, openArgs: [], misplaced: 0, ...x })
 const SEP = String.fromCharCode(10, 10)
 const mk = (on: any, srv: Srv, files: [string, string][] = [[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]) => {
   const ctx: string[] = []
@@ -302,45 +307,32 @@ describe('key recovery keeps the seat (item 4.2.1-5090)', () => {
     expect(srv.opened[srv.opened.length - 1]).toBe(ANALYST)
   })
 
-  // 0.27.25 (#6166, D7, R7, TC-6166-09 RenewSameRecord): the refused key goes with the re-bind as `renew`, only as an argument of open-domain, so the server can keep the session record
-  test('K13 (6166, RenewSameRecord): a refused key is sent as `renew`; the server keeping the record shows as "same session record"; the key is in no file', async ($, on) => {
+  // 0.27.25 (#6166, TC-6166-09): the re-bind carries no session key in any argument but domainRef; the test server refuses such a call as the real one does (session_key_misplaced)
+  test('K13 (6166): a re-bind after a refused key sends no argument that holds a session key, and the seat is kept', async ($, on) => {
     const srv = newSrv(); const w = mk(on, srv)
     await bindAnalyst($)
-    const first = srv.minted[0]!
-    expect(srv.renews.every((x) => x === undefined)).toBe(true)   // the opens of the first bind have nothing to renew
     srv.minted.length = 0   // the server forgot the key
     expect((await call($))?.isError).toBeFalsy()
-    expect(srv.renews[srv.renews.length - 1]).toBe(first)
+    expect(srv.misplaced).toBe(0)
+    expect(srv.openArgs.length).toBeGreaterThan(1)
+    for (const a of srv.openArgs) for (const [k, v] of Object.entries(a)) expect(k !== 'domainRef' && typeof v === 'string' && v.startsWith('kss_')).toBe(false)   // not even under a name like `renew`
     expect(srv.opened[srv.opened.length - 1]).toBe(ANALYST)
-    const st = JSON.stringify(await statusOf($))
-    expect(st).toContain('same session record')
-    expect(st).not.toContain('new session record')
+    expect((await statusOf($)).seat).toBe('Analyst')
     expect(noKeyInFiles(w)).toEqual([])
-    expect([...w.files.values()].some((v) => v.includes(first))).toBe(false)
-    expect(st).not.toContain(first)
   })
 
-  test('K14 (6166, RenewSameRecord): the server answering renewed false shows as "new session record"', async ($, on) => {
-    const srv = newSrv({ renewSame: false }); mk(on, srv)
+  test('K14 (6166): a session_key_misplaced answer to the re-bind does not strand the seat: the next re-bind restores it', async ($, on) => {
+    const clock = mock.clock(on, { now: Date.now() })
+    const srv = newSrv(); mk(on, srv)
     await bindAnalyst($)
-    srv.minted.length = 0
+    srv.minted.length = 0; srv.refuseOpen = 1; srv.refuseCode = 'session_key_misplaced'
+    expect((await call($))?.isError).toBe(true)
+    const st = await statusOf($)
+    expect(st.problems.some((p: any) => /could not start as its seat/.test(p.problem))).toBe(false)
+    expect(st.seat).toBe('Analyst')
+    await clock.advance(31_000)
     expect((await call($))?.isError).toBeFalsy()
-    const st = JSON.stringify(await statusOf($))
-    expect(st).toContain('new session record')
-    expect(st).not.toContain('same session record')
-  })
-
-  test('K15 (6166, RenewSameRecord): a new Claude session id (/clear) sends no `renew` for the key of the old one', async ($, on) => {
-    const srv = newSrv(); const w = mk(on, srv)
-    await bindAnalyst($)
-    const first = srv.minted[0]!
-    srv.minted.length = 0; srv.failOpen = 1   // the key is refused and the re-bind fails: the refused key stays kept for the next try
-    await call($)
-    expect(srv.renews[srv.renews.length - 1]).toBe(first)
-    const n = srv.renews.length
-    w.sid = 'KR2'   // the old session's key must not follow the new session
-    await probe($, 'set-domain', { domain: 'beta', seat: 'Analyst' })
-    expect(srv.renews.length).toBeGreaterThan(n)
-    expect(srv.renews.slice(n).every((x) => x === undefined)).toBe(true)
+    expect(srv.opened[srv.opened.length - 1]).toBe(ANALYST)
+    expect((await statusOf($)).seat).toBe('Analyst')
   })
 })

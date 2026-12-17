@@ -223,7 +223,6 @@ const contextKeyA = atom({ plugin: 'kinitro', key: 'contextKey' } as const, '') 
 const boundA = atom({ plugin: 'kinitro', key: 'bound' } as const, null as string | null)   // this session's slug, held by the host: survives reloads and a changed working folder
 const sessionKeyA = atom({ plugin: 'kinitro', key: 'sessionKey' } as const, null as { sid: string; key: string } | null)   // 0.24.0: this Claude session's kinitro.ai session key, host-held for this session only
 const seatBoundA = atom({ plugin: 'kinitro', key: 'seatBound' } as const, null as { sid: string; slug: string; id: string } | null)   // 0.27.12 (item 4.2.1-5090): the seat this session works as in its domain, host-held: a re-bind keeps it
-const renewKeyA = atom({ plugin: 'kinitro', key: 'renewKey' } as const, null as { sid: string; key: string } | null)   // 0.27.25 (#6166, D7): the session key the server refused, kept in host state (never a file, never shown) so the re-bind can renew the SAME session record
 const secondNoticeA = atom({ plugin: 'kinitro', key: 'secondNotice' } as const, false)                // 0.24.0: the second connection was told in this session
 const wakeModeA = atom({ plugin: 'kinitro', key: 'wakeMode' } as const, null as 'on' | 'off' | null)   // 0.26.0 (P2): a background session woken (on) or silenced (off) by the model or the person; host-held, a reload keeps it
 const envSessionA = atom({ plugin: 'kinitro', key: 'envSession' } as const, null as 'prod' | 'test' | null)   // 0.26.0 (P5): the environment chosen for this session (probe action env); null = KINITRO_AI_ENV, else Prod
@@ -299,7 +298,7 @@ function resetSessionKeyState() {
   seatName = undefined; keySeatId = undefined; seatProblem = undefined; seatChoices = []; lastWritten = undefined; dupState = undefined; dupToldSid = undefined; folderToldSid = undefined; refreshedPending = false
   ignoredCacheSeat = ''; seatAskedSid = undefined; legacyCacheSid = ''; legacyOutboxSid = ''
   seatMirrorOff = false; seatMirrorFrom = ''
-  bindProblem = undefined; refusedSeats = new Set(); recovery = undefined; renewedSame = undefined; compactedHeld = undefined; bindToldKey = ''; seatFileToldSlugs.clear(); openRefusedSid = undefined; reopenToldSid = undefined; reauthToldSid = undefined
+  bindProblem = undefined; refusedSeats = new Set(); recovery = undefined; compactedHeld = undefined; bindToldKey = ''; seatFileToldSlugs.clear(); openRefusedSid = undefined; reopenToldSid = undefined; reauthToldSid = undefined
   logonToldSid = undefined; chooseSeen = undefined; chosenWake = undefined; chosenWakeTries = 0
 }
 async function syncSession($: any): Promise<string> {
@@ -348,15 +347,6 @@ async function keepKey($: any, key: string | null) {
   try { await update($, sessionKeyA, () => (key ? { sid, key } : null)) } catch { /* ignore */ }
 }
 
-/** 0.27.25 (#6166, D7, R7): the refused key is kept (this Claude session only) for the re-bind's `renew`; cleared by a successful bind, an environment switch and a new session (/clear). */
-async function keepRenewKey($: any, key: string | null) {
-  const sid = await syncSession($)
-  try { await update($, renewKeyA, () => (key ? { sid, key } : null)) } catch { /* ignore */ }
-}
-async function renewKeyOf($: any): Promise<string | undefined> {
-  try { const v = await read($, renewKeyA); return v && v.sid === (await syncSession($)) && typeof v.key === 'string' ? v.key : undefined } catch { return undefined }
-}
-let renewedSame: boolean | undefined   // 0.27.25: the last open-domain with `renew`: did the server keep the session record (its answer says `renewed: true`)?
 
 async function keepSeatBound($: any, slug: string, id: string | undefined) {
   if (!id) return
@@ -671,9 +661,8 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
       const pend = held0?.slug === slug ? held0 : undefined
       if (pend && checkP) throw new ApprovalNeeded(pend)
       let r: any
-      const renew = held || pend ? undefined : await renewKeyOf($)   // 0.27.25 (D7): a re-bind of a session whose key was refused asks to keep that session's record
       try {
-        r = await mcp($, 'open-domain', pend ? { request: pend.request } : { domain: String(d.id), ...(agent ? { agent } : {}), ...(renew ? { renew } : {}) })
+        r = await mcp($, 'open-domain', pend ? { request: pend.request } : { domain: String(d.id), ...(agent ? { agent } : {}) })
       } catch (err: any) {
         const a = err?.answer
         if (a?.code === 'seat_approval_required' && a?.request) {
@@ -709,7 +698,6 @@ async function openSession($: any, pick: { slug?: string; id?: string; agent?: s
       if (r?.agentNode?.name) seatName = String(r.agentNode.name)   // the seat's name comes from the answer
       keySeatId = r?.agentNode?.id ? String(r.agentNode.id) : agent ?? undefined
       if (key) await keepSeatBound($, slug, keySeatId)
-      if (renew) { renewedSame = key ? r?.renewed === true : undefined; if (key) await keepRenewKey($, null); await log($, key ? `session key renewed: ${r?.renewed === true ? 'the same session record' : 'a new session record'}` : 'renew sent, no session key came back') }
       await log($, key ? `session ${held ? 'now also works in' : 'started in'} ${slug}${agent ? ` as the seat ${seatName ?? agent}` : ''}` : `open-domain gave no session key: a server without session keys; the domain goes on every call as before`)
       return d
     } catch (err: any) {
@@ -799,7 +787,6 @@ async function rebindOnce($: any): Promise<boolean> {
       slug = domainRef ?? (await readDomainFile($))
       if (!slug) return false
       const seat = await recoverySeat($, slug)         // D2: read BEFORE the key is dropped
-      { const refused = await heldKey($); if (refused) await keepRenewKey($, refused) }   // 0.27.25 (D7): the refused key goes with the re-bind as `renew`
       // 0.27.23 (#6166): a session that held a key (or whose record names this domain) never re-opens without an agent: the server would use the connection's default seat, which
       // may be gone (seat_unavailable) and would block every later re-bind. No seat known = no call, and a text that says so.
       await keepKey($, null); keySlug = undefined
@@ -2121,7 +2108,7 @@ async function loadBriefing($: any) {
     else if (key) {
       try { seat = await mcp($, 'current-seat', {}) } catch (err: any) {
         if (!needsRecovery(String(err?.message ?? err))) throw err
-        await log($, 'the session key was refused: a new session is started'); await keepRenewKey($, key ?? null); await keepKey($, null); key = undefined; keySlug = undefined
+        await log($, 'the session key was refused: a new session is started'); await keepKey($, null); key = undefined; keySlug = undefined
       }
     }
     if (!key && !seatKey) seat = await mcp($, 'current-seat', {})
@@ -3161,7 +3148,7 @@ async function statusText($: any): Promise<string> {
     `${markFor(await envNow($))} ${VERSION}`,
     `briefing: ${!briefing && apS ? `pending approval (${apS.slug})` : briefing ? `domain ${briefing.domainCode ?? '?'} / agent ${briefing.agentCode ?? '?'} (start text ${startText().length} chars, source ${briefing.source}, loaded ${briefing.loadedAt}, route ${route})` : `MISSING (${briefingError})`}`,
     `seat: ${seatName ?? briefing?.agentName ?? '-'}`,
-    ...(recovery ? [`session key: renewed ${recovery.renewed} time(s), last ${clockText(recovery.at)}${recovery.ok ? '' : `, last attempt failed (${recovery.code})`}${renewedSame === true ? ', same session record' : renewedSame === false ? ', new session record' : ''}`] : []),
+    ...(recovery ? [`session key: renewed ${recovery.renewed} time(s), last ${clockText(recovery.at)}${recovery.ok ? '' : `, last attempt failed (${recovery.code})`}`] : []),
     `domain: ${domainRef ?? (needsDomain ? 'NOT SET - ' + needsDomain : 'seat-bound connection')} · session home ${homeDir ?? '-'} · state files ${homeDir ? (await folderStateDir($, homeDir)) ?? `${homeDir} (no user home; git is told to ignore them)` : '-'} · record ${recordPath ?? 'none (no user home or session id)'}`,
     await toolsLine($),
     await sessionLine($),
@@ -3937,7 +3924,7 @@ async function switchEnv($: any, env: Env): Promise<string> {
   try { await update($, envSessionA, () => (env === 'TEST' ? 'test' : 'prod')) } catch { /* ignore */ }
   if (!same) {
     // the key, the binding and the approval state of the other environment are dropped; the next binding uses the new server or connector
-    await keepKey($, null); await keepRenewKey($, null); keySlug = undefined; legacy = false; keyEverHeld = false
+    await keepKey($, null); keySlug = undefined; legacy = false; keyEverHeld = false
     await keepApproval($, null); await keepSignIn($, null)
     briefing = undefined; domainRef = undefined; needsDomain = undefined; briefingError = undefined; followSeat = false; reloadDue = false
     toolPrefix = undefined; toolSource = undefined; seconds = []; deviceServerName = undefined; firstDeviceSid = undefined; lastSignInFailure = undefined
