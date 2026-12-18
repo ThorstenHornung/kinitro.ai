@@ -3467,7 +3467,7 @@ async function readDailyNotes($: any, domainId: string): Promise<{ found: boolea
   for (let page = 0; page < DAILY_PAGES && !id; page++) {
     const r: any = await mcp($, 'list-nodes', { parent: domainId, nodeTypeName: 'Document', limit: 100, ...(cursor ? { cursor } : {}) })
     if (r?.status && r.status !== 'ok') throw new Error(`list-nodes answered ${String(r.status)}`)
-    const hit = (r?.nodes ?? []).find((n: any) => !n.isArchived && String(n.name ?? '').trim().toLowerCase() === DAILY_DOC.toLowerCase())
+    const hit = (r?.nodes ?? []).find((n: any) => !n.isArchived && n.name === DAILY_DOC)   // exact: "Daily Notes", case-sensitive, no trim
     if (hit) id = String(hit.id)
     else if (r?.hasMore && r?.nextCursor) cursor = String(r.nextCursor)
     else break

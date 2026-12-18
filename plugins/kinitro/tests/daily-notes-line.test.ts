@@ -146,6 +146,24 @@ describe('date line with the Daily Notes stamp (0.27.26)', () => {
     expect(w.files.get(sf('/w/b/kinitro-ai.log', w.sid)) ?? '').toContain('daily notes read failed')
   })
 
+  test('TC-6313-09 ExactName: "daily notes", "Daily notes" and " Daily Notes" are not the document; the match is exact and case-sensitive', async ($, on) => {
+    const { w, ctx, turns } = mk(on, { children: [{ id: 'doc-a', name: 'daily notes' }, { id: 'doc-b', name: 'Daily notes' }, { id: 'doc-c', name: ' Daily Notes ' }], body: `Updated: ${stampOf(NOW)} by Architect` })
+    await probe($, 'reload')
+    await submit($, turns)
+    expect(lineOf(ctx[0]!)).toEqual(['Today: 2026-12-18 (Friday, local time) · Daily Notes: not found'])
+    expect(reads(w)).toEqual({ list: 1, load: 0 })
+  })
+
+  test('TC-6313-10 SubAgentNoLine: a prompt with agentId set gets no "Today:" line and reads nothing; the main prompt still does', async ($, on) => {
+    const { w, ctx, turns } = mk(on, { children: DOC, body: `Updated: ${stampOf(NOW)} by Architect` })
+    await probe($, 'reload')
+    await $.prompt.submit({ text: 'sub', agentId: 'sub-1', origin: { kind: 'composer' } } as any)
+    expect(ctx[0]!.join('\n')).not.toContain('Today: ')
+    expect(reads(w)).toEqual({ list: 0, load: 0 })
+    await submit($, turns)
+    expect(lineOf(ctx[1]!).length).toBe(1)
+  })
+
   test('pure parts: the stamp is the first non-blank line only, and the line has the three shapes', () => {
     expect(dailyStampOf('\uFEFF\n\nUpdated: 2026-12-17 08:00 by Architect\nrest')).toBe('2026-12-17 08:00')
     expect(dailyStampOf('Updated: 2026-12-17 by Architect')).toBeUndefined()
