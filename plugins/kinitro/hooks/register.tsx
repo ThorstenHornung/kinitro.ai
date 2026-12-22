@@ -74,7 +74,7 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.26'
+const VERSION = '0.27.27'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -4074,7 +4074,9 @@ export const register: Register = (on, opts) => {
     // 0.26.0 (P5): the tools of the inactive environment (own server or connector) are refused, so no key of one environment goes to the other
     const env = await envNow($)
     const callEnv: Env = isOwn ? (flavour === 'device-test' ? 'TEST' : 'PROD') : (/test/i.test(connPrefix) ? 'TEST' : 'PROD')
-    if (callEnv !== env) return authVerb ? next(e) : { deny: `kinitro.ai ${envName(env)} is active in this session.` }
+    // 0.27.27 (item 4.2.1-6773): in a Prod session a Test ACCOUNT CONNECTOR passes untouched, so a development job can work on Test while its
+    // register stays on Prod. No key is added: Test asks for its own open-domain. The other direction stays refused: a Test session never reaches Prod.
+    if (callEnv !== env) return authVerb || (env === 'PROD' && !isOwn) ? next(e) : { deny: `kinitro.ai ${envName(env)} is active in this session.` }
     let adopted = false
     if (!isOwn) {
       const conn = await kinitroTools($)
