@@ -74,7 +74,7 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.26'
+const VERSION = '0.27.27'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -105,7 +105,7 @@ const NO_DOMAIN_ARG = new Set(['current-seat', 'list-domains', 'open-domain'])  
 const SESSION_KEY_PREFIX = 'kss_'
 const SESSION_KEY_RX = /kss_[A-Za-z0-9_-]+/g
 const KEY_HELD_TEXT = `[session key held by the ${VARIANT.name} plugin]`
-const KEY_NOTE = `The ${VARIANT.name} plugin holds this session and passes it on every kinitro.ai call; never pass domainRef yourself.`
+const KEY_NOTE = `The ${VARIANT.name} plugin holds this session and passes it on every call of its own kinitro.ai connection; never pass domainRef there yourself.`
 const KEYLESS_VERBS = new Set(['open-domain', 'list-domains', 'current-seat'])   // answer without a key; never re-bound on their refusal
 const MAY_HAVE_RUN = 'The call may have run; check before repeating a write.'   // confirmation review N2
 const REBIND_MS = 30000                    // a refused key is replaced at most this often (one re-bind, no loop)
@@ -2620,13 +2620,15 @@ async function migrateLegacyOutbox($: any) {
   } catch (err: any) { await log($, `outbox migration failed: ${String(err?.message ?? err).slice(0, 200)}`) }
 }
 
+// 0.27.27: the key of a Test connector is visible to the model; no key of any kind goes into the mirrored chat
+const noKeys = (s: string) => s.replace(SESSION_KEY_RX, '[session key]')
 async function queueTurn($: any, planned: { turnId: string; prompt: string; promptFrom?: 'agent'; answer: string }[]) {
   if (planned.length === 0 || seatMirrorOff || !(await mirrorEnabled($))) return   // off: nothing is queued, so nothing is sent later (0.27.19: also the seat's mirror setting off)
   let sid = ''
   try { sid = await $.session.id() } catch { /* ignore */ }
   const box = await readJson<OutEntry[]>($, OUTBOX_FILE, [])
   for (const p of planned) {
-    if (!box.some((o) => o.sessionId === sid && o.turnId === p.turnId)) box.push({ sessionId: sid, turnId: p.turnId, prompt: cut(p.prompt), ...(p.promptFrom ? { promptFrom: p.promptFrom } : {}), answer: cut(p.answer), eventTs: new Date().toISOString(), domainRef })
+    if (!box.some((o) => o.sessionId === sid && o.turnId === p.turnId)) box.push({ sessionId: sid, turnId: p.turnId, prompt: cut(noKeys(p.prompt)), ...(p.promptFrom ? { promptFrom: p.promptFrom } : {}), answer: cut(noKeys(p.answer)), eventTs: new Date().toISOString(), domainRef })
   }
   await writeSession($, OUTBOX_FILE, JSON.stringify(box.slice(-BOX_MAX)))
   await flushOutbox($)
@@ -4074,7 +4076,9 @@ export const register: Register = (on, opts) => {
     // 0.26.0 (P5): the tools of the inactive environment (own server or connector) are refused, so no key of one environment goes to the other
     const env = await envNow($)
     const callEnv: Env = isOwn ? (flavour === 'device-test' ? 'TEST' : 'PROD') : (/test/i.test(connPrefix) ? 'TEST' : 'PROD')
-    if (callEnv !== env) return authVerb ? next(e) : { deny: `kinitro.ai ${envName(env)} is active in this session.` }
+    // 0.27.27 (item 4.2.1-6773): in a Prod session a Test ACCOUNT CONNECTOR passes untouched, so a development job can work on Test while its
+    // register stays on Prod. No key is added: Test asks for its own open-domain. The other direction stays refused: a Test session never reaches Prod.
+    if (callEnv !== env) return authVerb || (env === 'PROD' && !isOwn) ? next(e) : { deny: `kinitro.ai ${envName(env)} is active in this session.` }
     let adopted = false
     if (!isOwn) {
       const conn = await kinitroTools($)
@@ -4331,7 +4335,8 @@ export const register: Register = (on, opts) => {
     if (await inertNow($)) return next(e)
     const tool = String(e.tool), env = await envNow($)
     const NOT_USED = { description: 'Not used in this session.', isDeferred: true }
-    if (!OWN_RX.test(tool)) return (/test/i.test(CONNECTOR_RX.exec(tool)?.[0] ?? '') ? 'TEST' : 'PROD') === env ? next(e) : NOT_USED   // a connector of the other environment
+    // a connector: only a Prod connector in a Test session is refused, so only that one is hidden (0.27.27, item 4.2.1-6773; same rule as tool.call)
+    if (!OWN_RX.test(tool)) return env === 'PROD' || /test/i.test(CONNECTOR_RX.exec(tool)?.[0] ?? '') ? next(e) : NOT_USED
     const flavour = DEVICE_TEST_RX.test(tool) ? 'device-test' : 'bundled'
     if ((flavour === 'device-test' ? 'TEST' : 'PROD') !== env) return NOT_USED
     if ((await coworkNow($)) || (flavour !== 'bundled') === ((await pathNow($)) === 'device')) return next(e)

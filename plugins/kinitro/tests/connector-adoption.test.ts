@@ -57,13 +57,13 @@ describe('connector adoption in Cowork (P4)', () => {
     expect(w.sent.filter((x) => x.verb === 'list-nodes')[1]!.args.domainRef).toBe('kss_model_own_9')   // adopted host-side: the next call carries it
   })
 
-  test('a foreign connector of the same environment is passed through untouched; the other environment\'s connector is refused', async ($, on) => {
+  test('a foreign connector of the same environment is passed through untouched; so is the Test connector in a Prod session (4.2.1-6773)', async ($, on) => {
     const w = setup(on, COWORK_ENV, [...NAMES, 'mcp__kinitro_ai_Test__current-seat', 'mcp__kinitro_ai_Test__list-nodes'])
     await ($ as any).tool.call({ tool: 'mcp__kinitro_ai__open-domain', domain: 'dom-beta' })
     await ($ as any).tool.call({ tool: 'mcp__Kinitro__echo', domainRef: 'theirs' })
     expect(w.sent.find((x) => x.verb === 'echo')!.args.domainRef).toBe('theirs')   // not the adopted one: no key added
-    const test: any = await ($ as any).tool.call({ tool: 'mcp__kinitro_ai_Test__list-nodes' })
-    expect(text(test)).toBe('kinitro.ai Prod is active in this session.')
+    await ($ as any).tool.call({ tool: 'mcp__kinitro_ai_Test__list-nodes' })
+    expect(w.sent.filter((x) => x.verb === 'list-nodes').pop()!.args.domainRef).toBeUndefined()   // the held Prod key never goes to Test
   })
 
   test('the resolver adopts only with the flag and prefers the bundled server when both exist', () => {

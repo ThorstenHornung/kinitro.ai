@@ -13,25 +13,43 @@ const seat = (p: string) => `${p}current-seat`
 const DEVICE = { options: { signInPath: 'device' } }
 
 describe('one plugin for Prod and Test (P5)', () => {
-  test('default Prod resolves the bundled OAuth server and refuses the Test one', async ($, on) => {
-    makeWorld(on, { files: new Map(), cwd: '/w/b', root: '/w/b', sid: 'E1', tools: [seat(B), seat(DEV_TEST)] })
+  test('default Prod resolves the bundled OAuth server; a Test account connector passes without a key (4.2.1-6773)', async ($, on) => {
+    const w = makeWorld(on, { files: new Map(), cwd: '/w/b', root: '/w/b', sid: 'E1', tools: [seat(B), seat(DEV_TEST)] })
     const s = await probe($, 'status')
     expect(s).toContain(`kinitro.ai tools: ${B}* (source: bundled plugin server)`)
-    expect(JSON.parse(s).details[0]).toBe('kinitro 0.27.26')
-    const r: any = await ($ as any).tool.call({ tool: `${DEV_TEST}list-nodes` })
-    expect(String(r.deny)).toBe('kinitro.ai Prod is active in this session.')
+    expect(JSON.parse(s).details[0]).toBe('kinitro 0.27.27')
+    const r: any = await ($ as any).tool.call({ tool: `${DEV_TEST}list-nodes`, domainRef: 'test-key-of-the-model' })
+    expect(r?.deny).toBeUndefined()
+    expect(w.sent.find((x) => x.verb === 'list-nodes')!.args.domainRef).toBe('test-key-of-the-model')   // untouched
+    await ($ as any).tool.call({ tool: `${DEV_TEST}list-domains` })
+    expect(w.sent.find((x) => x.verb === 'list-domains')!.args.domainRef).toBeUndefined()                // no Prod key added
+    const own: any = await ($ as any).tool.call({ tool: 'mcp__plugin_kinitro_kinitro_ai_test__list-nodes' })
+    expect(String(own.deny)).toBe('kinitro.ai Prod is active in this session.')                          // the own Test server stays refused
   })
 
   test('env test (KINITRO_AI_ENV) adopts the Test server the tester added and refuses the Prod tools', async ($, on) => {
     const w = makeWorld(on, { files: new Map(), cwd: '/w/b', root: '/w/b', sid: 'E2', tools: [seat(B), seat(DEV_TEST), seat('mcp__kinitro_ai__'), 'mcp__kinitro_ai__list-nodes'], env: { KINITRO_AI_ENV: 'TEST' } })
     const s = await probe($, 'status')
     expect(s).toContain(`kinitro.ai tools: ${DEV_TEST}* (source: account connector (adopted))`)
-    expect(JSON.parse(s).details[0]).toBe('kinitro TEST 0.27.26')
+    expect(JSON.parse(s).details[0]).toBe('kinitro TEST 0.27.27')
     const prod: any = await ($ as any).tool.call({ tool: `${B}list-nodes` })
     expect(String(prod.deny)).toBe('kinitro.ai Test is active in this session.')
     const conn: any = await ($ as any).tool.call({ tool: 'mcp__kinitro_ai__list-nodes' })
     expect(String(conn.deny)).toBe('kinitro.ai Test is active in this session.')
     expect(w.sent).toEqual([])
+  })
+
+  test('tool descriptions follow the call rule: Test connector shown in a Prod session, Prod connector hidden in a Test session (4.2.1-6773)', async ($, on) => {
+    makeWorld(on, { files: new Map(), cwd: '/w/b', root: '/w/b', sid: 'E6', tools: [seat(B), seat(DEV_TEST)] })
+    on('tool.describe', async () => ({ description: 'REAL' }) as any)
+    await probe($, 'status')
+    const describeOf = async (tool: string) => String(((await ($ as any).tool.describe({ tool, description: 'REAL' })) as any)?.description)
+    const OWN_TEST = 'mcp__plugin_kinitro_kinitro_ai_test__list-nodes'
+    expect(await describeOf(`${DEV_TEST}list-nodes`)).toBe('REAL')
+    expect(await describeOf(OWN_TEST)).toBe('Not used in this session.')
+    await $.tool.call({ tool: 'mcp__kinitro__probe', action: 'env', value: 'test' })
+    expect(await describeOf(`${DEV_TEST}list-nodes`)).toBe('REAL')
+    expect(await describeOf('mcp__kinitro_ai__list-nodes')).toBe('Not used in this session.')
   })
 
   test('the probe action env switches the session; the switch drops the key, the binding and the approval state', async ($, on) => {
@@ -45,11 +63,11 @@ describe('one plugin for Prod and Test (P5)', () => {
     expect(s).not.toContain('session key held')
     expect(s).toContain('session: none yet')
     expect(s).toContain('briefing: MISSING')
-    expect(JSON.parse(s).details[0]).toBe('kinitro TEST 0.27.26')
+    expect(JSON.parse(s).details[0]).toBe('kinitro TEST 0.27.27')
     expect(w.files.get('/w/b/kinitro-ai-domain') ?? '').not.toContain('kss_')
     const back: any = await $.tool.call({ tool: 'mcp__kinitro__probe', action: 'env', value: 'prod' })
     expect(JSON.parse(String(back.result)).message).toBe('kinitro.ai Prod is active in this session. Choose a domain with /kinitro.')
-    expect(JSON.parse(await probe($, 'status')).details[0]).toBe('kinitro 0.27.26')
+    expect(JSON.parse(await probe($, 'status')).details[0]).toBe('kinitro 0.27.27')
   })
 
   test('the Test environment shows TEST in the prompt line; Prod shows no environment', async ($, on) => {
@@ -59,8 +77,8 @@ describe('one plugin for Prod and Test (P5)', () => {
     await $.prompt.submit({ text: 'a', origin: { kind: 'composer' } } as any)
     await $.tool.call({ tool: 'mcp__kinitro__probe', action: 'env', value: 'test' })
     await $.prompt.submit({ text: 'b', origin: { kind: 'composer' } } as any)
-    expect(seen[0]).toMatch(/^\[kinitro 0.27.26\] /)
-    expect(seen[1]).toMatch(/^\[kinitro TEST 0.27.26\] /)
+    expect(seen[0]).toMatch(/^\[kinitro 0.27.27\] /)
+    expect(seen[1]).toMatch(/^\[kinitro TEST 0.27.27\] /)
   })
 
   test('Cowork with Test adopts mcp__kinitro_ai_Test__ and not mcp__kinitro_ai__', async ($, on) => {
