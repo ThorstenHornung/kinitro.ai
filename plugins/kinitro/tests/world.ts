@@ -87,7 +87,7 @@ export async function probe($: any, action: string, extra: Record<string, unknow
 
 // 0.27.8: the plugin's session files carry the session id in their name (.kinitro-ai-state.json -> .kinitro-ai-state.<sid>.json,
 // kinitro-ai.log -> kinitro-ai.<sid>.log). `sf` maps the old shared path to the name of that session; the domain file stays shared.
-export const sf = (path: string, sid: string): string => kst(path.replace(/(\.kinitro-ai-(?:briefing|state|inbox|outbox|prompts))\.json$/, `$1.${sid}.json`).replace(/(kinitro-ai)\.log$/, `$1.${sid}.log`))
+export const sf = (path: string, sid: string): string => kst(path.replace(/(\.kinitro-ai-(?:briefing|state|inbox|outbox|prompts|daily))\.json$/, `$1.${sid}.json`).replace(/(kinitro-ai)\.log$/, `$1.${sid}.log`))
 
 // 0.27.20 (item 4.2.1-5445): the plugin's per-folder files live under the user's home: /u/.kinitro-ai/folders/<hash of the folder>/<same name>.
 // `kst` maps the old path in the work tree (/w/b/.kinitro-ai-domain) to that place; any other path is returned unchanged.
