@@ -30,6 +30,12 @@ describe('chat mirroring switch', () => {
     expect(appends(w)[0]!.args).toMatchObject({ turnId: 'd1', prompt: 'typed', answer: 'answer d1' })
     expect(await probe($, 'status')).toContain('Chat mirroring: on')
   })
+  test('a session key in a prompt or an answer never reaches the mirrored chat (4.2.1-6773)', async ($, on) => {
+    const w = mk(on)
+    await probe($, 'reload')
+    await turn($, 'kss_TESTanswer1', 'use kss_TESTprompt1 on Test')   // the helper answers "answer <id>"
+    expect(appends(w)[0]!.args).toMatchObject({ prompt: 'use [session key] on Test', answer: 'answer [session key]' })
+  })
   test('off: zero mirror-messaging calls at session start, prompt.submit, end of turn and compaction', async ($, on) => {
     const w = mk(on)
     await probe($, 'reload')

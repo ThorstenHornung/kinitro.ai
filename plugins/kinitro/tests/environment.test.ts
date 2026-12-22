@@ -39,6 +39,19 @@ describe('one plugin for Prod and Test (P5)', () => {
     expect(w.sent).toEqual([])
   })
 
+  test('tool descriptions follow the call rule: Test connector shown in a Prod session, Prod connector hidden in a Test session (4.2.1-6773)', async ($, on) => {
+    makeWorld(on, { files: new Map(), cwd: '/w/b', root: '/w/b', sid: 'E6', tools: [seat(B), seat(DEV_TEST)] })
+    on('tool.describe', async () => ({ description: 'REAL' }) as any)
+    await probe($, 'status')
+    const describeOf = async (tool: string) => String(((await ($ as any).tool.describe({ tool, description: 'REAL' })) as any)?.description)
+    const OWN_TEST = 'mcp__plugin_kinitro_kinitro_ai_test__list-nodes'
+    expect(await describeOf(`${DEV_TEST}list-nodes`)).toBe('REAL')
+    expect(await describeOf(OWN_TEST)).toBe('Not used in this session.')
+    await $.tool.call({ tool: 'mcp__kinitro__probe', action: 'env', value: 'test' })
+    expect(await describeOf(`${DEV_TEST}list-nodes`)).toBe('REAL')
+    expect(await describeOf('mcp__kinitro_ai__list-nodes')).toBe('Not used in this session.')
+  })
+
   test('the probe action env switches the session; the switch drops the key, the binding and the approval state', async ($, on) => {
     const w = makeWorld(on, { files: new Map([[kst('/w/b/.kinitro-ai-domain'), 'beta\n']]), cwd: '/w/b', root: '/w/b', sid: 'E3' })
     w.verbs = { 'open-domain': () => ({ result: JSON.stringify({ status: 'ok', sessionKey: 'kss_env_key_1' }) }) }
