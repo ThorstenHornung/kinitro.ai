@@ -20,7 +20,7 @@ describe('lazy start (P3)', () => {
     expect(registered).toEqual([])
     await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' } } as any)
     expect(registered).toEqual(['probe'])
-    expect(seen[0]).toContain('[kinitro 0.27.27]')
+    expect(seen[0]).toContain('[kinitro 0.27.28]')
     expect(seen[0]).toContain('start-text of name-agent-beta')   // 0.27.25: the start text of get-briefing, as composed by the server, at the first prompt
     expect(seen[0]).toContain('turn-text of name-agent-beta')   // and the turn text after it
     expect(seen[0]).not.toContain('instruction-persona of')   // the `instructions` list of the answer is ignored

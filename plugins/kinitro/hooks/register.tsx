@@ -55,7 +55,7 @@ const MODE_VAR = 'KINITRO_AI_MODE'   // 0.26.0 (P1): on|off overrides the headle
 const MIRROR_PLATFORM = 'claude-code'   // chat mirror (item 3413): turns go into the agent's kinitro.ai chat via mirror-messaging
 const OUTBOX_FILE = `${F}-outbox.json`   // every turn is written here first, then sent; resending is safe (the verb ignores a repeat)
 const INBOX_FILE = `${F}-inbox.json`     // new chat messages from kinitro.ai, told to the agent at its next prompt
-const DAILY_FILE = `${F}-daily.json`       // 0.27.26 (#6313): the date line's cache of the Daily Notes stamp, per domain, one file per session like the others
+const DAILY_FILE = `${F}-daily.json`       // 0.27.26 (#6313): the date line's cache of the domain notes stamp, per domain, one file per session like the others
 const PROMPTS_FILE = `${F}-prompts.json`   // item 4075: the prompts of the running turn, written at prompt.submit, so a plugin restart or a late turn.complete never loses them
 const BOX_MAX = 200
 const FETCH_MS = 60000
@@ -74,7 +74,7 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.27'
+const VERSION = '0.27.28'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -3431,57 +3431,63 @@ async function readSet($: any, type: string): Promise<string | undefined> {
 }
 
 // ---- the date line (0.27.26, item #6313) --------------------------------------------------------------------------------------------------------------------
-// ONE line after the marker of every prompt: "Today: <yyyy-mm-dd> (<weekday>, local time) · Daily Notes updated: <yyyy-mm-dd hh:mm> (<n> days ago)". The stamp is the first line
-// "Updated: <yyyy-mm-dd hh:mm> by <agent>" of the md content of the Document named "Daily Notes" directly under the bound domain node. The answer is cached per domain in the folder's
-// state directory and read once per calendar day (list-nodes of the domain, then load-node-content of the document, within READ_TIMEOUT_MS); the other turns read nothing.
+// ONE line after the marker of every prompt: "Today: <yyyy-mm-dd> (<weekday>, local time) · Domain Watch updated: <yyyy-mm-dd hh:mm> (<n> days ago)". The document is the one
+// named "Domain Watch" directly under the bound domain node, else the one named "Daily Notes" (0.27.28); the line names the one found. The stamp is the first line of its md content that
+// starts with "Updated:", as "Updated: <yyyy-mm-dd hh:mm> by <agent>", plain or bold. The answer is cached per domain in the folder's state directory and read once per calendar day
+// (one list-nodes pass over the domain for both names, then load-node-content of the one document, within READ_TIMEOUT_MS); the other turns read nothing.
 // A failure (or a missing domain, or a time-out) prints the date only; the line never blocks a prompt and holds no key, token or credential.
-const DAILY_DOC = 'Daily Notes'
+const DAILY_DOCS = ['Domain Watch', 'Daily Notes'] as const   // the names of the domain notes document, the preferred one first
+const DAILY_CACHE_V = 2                        // the shape of a cache entry; an entry of another shape (0.27.27 and before) is read again
 const DAILY_PAGES = 5                          // list-nodes pages looked through for the document (100 children each) inside the one deadline
 const DAILY_REREAD_MS = 15 * 60 * 1000         // a stamp that is not from today (or no document) is looked at again after this long, so a fresh update shows within the day
 const DAILY_RETRY_MS = 5 * 60 * 1000           // after a failed read the next try waits this long
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-type DailyEntry = { domainId: string; readOn: string; readAt: number; found: boolean; stamp?: string }
+type DailyEntry = { v: number; domainId: string; readOn: string; readAt: number; found: boolean; doc?: string; stamp?: string }
 let dailyFailAt = 0                            // module state: when (ms) the last read failed
 const two = (n: number) => String(n).padStart(2, '0')
 /** The local calendar date (the machine's time zone) of a time in ms, as yyyy-mm-dd. */
 export const localDateOf = (ms: number): string => { const d = new Date(ms); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}` }
-/** The stamp "yyyy-mm-dd hh:mm" of the first line `Updated: <yyyy-mm-dd hh:mm> by <agent>` of a Daily Notes body; undefined when the first line is not that. */
+/** The stamp "yyyy-mm-dd hh:mm" of the first line that starts with "Updated:" (bold markers aside), read as `Updated: <yyyy-mm-dd hh:mm> by <agent>`; undefined when there is none. */
 export function dailyStampOf(body: string): string | undefined {
-  const first = String(body ?? '').replace(/^\uFEFF/, '').split(/\r?\n/).find((l) => l.trim() !== '')
-  const m = first ? /^\s*Updated:\s*(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})\s+by\s+\S/.exec(first) : null
+  const line = String(body ?? '').replace(/^\uFEFF/, '').split(/\r?\n/).map((l) => l.replace(/\*\*|__/g, '').trim()).find((l) => l.startsWith('Updated:'))
+  const m = line ? /^Updated:\s*(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})\s+by\s+\S/.exec(line) : null
   return m ? `${m[1]} ${m[2]}` : undefined
 }
-/** The date line. `daily`: the stamp read ('ok'), no such document ('none'), a document without the stamp line ('nostamp'), or undefined (no read: the date only). */
-export function dateLineOf(ms: number, daily?: { state: 'ok'; stamp: string } | { state: 'none' } | { state: 'nostamp' }): string {
+/** The date line. `daily`: the stamp read ('ok'), neither document ('none'), a document without the stamp line ('nostamp'), or undefined (no read: the date only). `doc` is the name found. */
+export function dateLineOf(ms: number, daily?: { state: 'ok'; doc: string; stamp: string } | { state: 'none' } | { state: 'nostamp'; doc: string }): string {
   const d = new Date(ms), today = localDateOf(ms)
   const head = `Today: ${today} (${WEEKDAYS[d.getDay()]}, local time)`
   if (!daily) return head
-  if (daily.state === 'none') return `${head} · Daily Notes: not found`
-  if (daily.state === 'nostamp') return `${head} · Daily Notes: no stamp`
+  if (daily.state === 'none') return `${head} · Domain notes: not found`
+  if (daily.state === 'nostamp') return `${head} · ${daily.doc}: no stamp`
   const [y, mo, da] = daily.stamp.slice(0, 10).split('-').map(Number) as [number, number, number]
   const [ty, tmo, tda] = today.split('-').map(Number) as [number, number, number]
   const n = Math.max(0, Math.round((Date.UTC(ty, tmo - 1, tda) - Date.UTC(y, mo - 1, da)) / 86400000))
-  return `${head} · Daily Notes updated: ${daily.stamp} (${n} days ago)`
+  return `${head} · ${daily.doc} updated: ${daily.stamp} (${n} days ago)`
 }
-/** The platform read: the md body of the document named "Daily Notes" under the domain node. found false: no such child (an archived one does not count). */
-async function readDailyNotes($: any, domainId: string): Promise<{ found: boolean; stamp?: string }> {
-  let cursor: string | undefined, id: string | undefined
-  for (let page = 0; page < DAILY_PAGES && !id; page++) {
+/** The platform read: one listing of the domain's documents for both names, then the md body of the preferred one. found false: neither child (an archived one does not count). */
+async function readDailyNotes($: any, domainId: string): Promise<{ found: boolean; doc?: string; stamp?: string }> {
+  const [preferred, fallback] = DAILY_DOCS
+  let cursor: string | undefined, hit: any, other: any
+  for (let page = 0; page < DAILY_PAGES && !hit; page++) {
     const r: any = await mcp($, 'list-nodes', { parent: domainId, nodeTypeName: 'Document', limit: 100, ...(cursor ? { cursor } : {}) })
     if (r?.status && r.status !== 'ok') throw new Error(`list-nodes answered ${String(r.status)}`)
-    const hit = (r?.nodes ?? []).find((n: any) => !n.isArchived && n.name === DAILY_DOC)   // exact: "Daily Notes", case-sensitive, no trim
-    if (hit) id = String(hit.id)
-    else if (r?.hasMore && r?.nextCursor) cursor = String(r.nextCursor)
+    const live: any[] = (r?.nodes ?? []).filter((n: any) => !n.isArchived)
+    hit = live.find((n) => n.name === preferred)   // exact names, case-sensitive, no trim
+    other ??= live.find((n) => n.name === fallback)
+    if (r?.hasMore && r?.nextCursor) cursor = String(r.nextCursor)
     else break
   }
-  if (!id) return { found: false }
-  const c: any = await mcp($, 'load-node-content', { node: id, contentTypeCode: 'md' })
+  const found = hit ?? other
+  if (!found) return { found: false }
+  const doc = String(found.name)
+  const c: any = await mcp($, 'load-node-content', { node: String(found.id), contentTypeCode: 'md' })
   if (c?.status && c.status !== 'ok') {
-    if (NOT_FOUND.test(String(c.status)) || NOT_FOUND.test(String(c.error ?? c.code ?? ''))) return { found: true }   // a document with no md content has no stamp
+    if (NOT_FOUND.test(String(c.status)) || NOT_FOUND.test(String(c.error ?? c.code ?? ''))) return { found: true, doc }   // a document with no md content has no stamp
     throw new Error(`load-node-content answered ${String(c.status)}`)
   }
   const stamp = dailyStampOf(String(c?.body ?? ''))
-  return { found: true, ...(stamp ? { stamp } : {}) }
+  return { found: true, doc, ...(stamp ? { stamp } : {}) }
 }
 /** The date line of this prompt. Never throws, never reads more than once per prompt, never waits longer than READ_TIMEOUT_MS. */
 async function dateLineNow($: any): Promise<string> {
@@ -3494,24 +3500,24 @@ async function dateLineNow($: any): Promise<string> {
     const f = await atKnown($, DAILY_FILE)   // a session file: undefined while the session id is unknown (then nothing is read or written, the platform is asked)
     try { if (f && await $.fs.exists(f)) { const j = JSON.parse(String(await $.fs.read(f))); if (j && typeof j === 'object' && !Array.isArray(j)) all = j } } catch { /* an unreadable cache is read as empty */ }
     let e: DailyEntry | undefined = all[domainId]
-    if (e && (e.domainId !== domainId || typeof e.readOn !== 'string')) e = undefined
+    if (e && (e.v !== DAILY_CACHE_V || e.domainId !== domainId || typeof e.readOn !== 'string')) e = undefined
     const stampToday = !!e?.found && !!e.stamp && e.stamp.slice(0, 10) === today
     const fresh = !!e && e.readOn === today && (stampToday || now - e.readAt < DAILY_REREAD_MS)   // a day's read; a stamp that is not from today is looked at again every DAILY_REREAD_MS
     const failedLately = dailyFailAt > 0 && now - dailyFailAt < DAILY_RETRY_MS
     if (!fresh && !failedLately) {
       try {
         const r = await withDeadline($, readDailyNotes($, domainId), READ_TIMEOUT_MS)
-        e = { domainId, readOn: today, readAt: now, found: r.found, ...(r.stamp ? { stamp: r.stamp } : {}) }
+        e = { v: DAILY_CACHE_V, domainId, readOn: today, readAt: now, found: r.found, ...(r.doc ? { doc: r.doc } : {}), ...(r.stamp ? { stamp: r.stamp } : {}) }
         all[domainId] = e; dailyFailAt = 0
         try { await writeSession($, DAILY_FILE, JSON.stringify(all)) } catch { /* ignore */ }
       } catch (err: any) {
         dailyFailAt = now
         const msg = String(err?.message ?? err)
-        await log($, `daily notes read failed: ${msg === 'timeout' ? 'timeout' : msg.replace(/\s+/g, ' ').slice(0, 160)}`)
+        await log($, `domain notes read failed: ${msg === 'timeout' ? 'timeout' : msg.replace(/\s+/g, ' ').slice(0, 160)}`)
         return dateLineOf(now)
       }
     } else if (!e || !fresh) return dateLineOf(now)   // a failed read a moment ago and no usable cache: the date only
-    return dateLineOf(now, !e.found ? { state: 'none' } : e.stamp ? { state: 'ok', stamp: e.stamp } : { state: 'nostamp' })
+    return dateLineOf(now, !e.found ? { state: 'none' } : e.stamp ? { state: 'ok', doc: String(e.doc), stamp: e.stamp } : { state: 'nostamp', doc: String(e.doc) })
   } catch (err: any) {
     try { await log($, `date line failed: ${String(err?.message ?? err).slice(0, 160)}`) } catch { /* ignore */ }
     return dateLineOf(now)
@@ -4628,7 +4634,7 @@ export const register: Register = (on, opts) => {
         if (!needsDomain) { const tail = await chatTail($); if (tail) { blocks.push(tail); injected.push(`Chat tail ${tail.length}`) } }
       }
     }
-    // 0.27.26 (#6313): ONE line after the marker: today's date (local) and the stamp of the domain's Daily Notes; a sub agent's prompt gets none
+    // 0.27.26 (#6313): ONE line after the marker: today's date (local) and the stamp of the domain's Domain Watch or Daily Notes; a sub agent's prompt gets none
     const dateLine = (e as any).agentId ? '' : await dateLineNow($)
     if (dateLine) { blocks[0] = `${blocks[0]}\n${dateLine}`; injected.push('Date line') }
     lastInjected = injected

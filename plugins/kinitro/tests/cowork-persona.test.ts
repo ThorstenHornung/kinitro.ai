@@ -39,7 +39,7 @@ describe('moment texts in Cowork', () => {
     expect(seen[4]).not.toContain('compacted-text of')
     expect(seen[4]).not.toContain('start-text of')
     // the status line is the marker (no band surface in Cowork)
-    expect(seen[1]).toMatch(/^\[kinitro 0.27.27] .*mirror on · context /)
+    expect(seen[1]).toMatch(/^\[kinitro 0.27.28] .*mirror on · context /)
   })
 
   test('on a host that has no prompt.context or prompt.compose at all each text comes once: the start text at the first prompt, not again', async ($, on) => {
