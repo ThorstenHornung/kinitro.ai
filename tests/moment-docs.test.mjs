@@ -1,4 +1,4 @@
-// Guard for item 4.2.1-6166 (TC-6166-11 DocsNameTheMoments): the docs describe the three moment texts and none of the removed sections, and the manifests read 0.27.27.
+// Guard for item 4.2.1-6166 (TC-6166-11 DocsNameTheMoments): the docs describe the three moment texts and none of the removed sections, and the manifests read 0.27.28.
 // Run from the repository root: node --test tests/moment-docs.test.mjs
 // It sits outside plugins/kinitro, like publisher.test.mjs, because the plugin kit's tests cannot read the repository.
 import { test } from 'node:test';
@@ -30,9 +30,9 @@ test('no document describes a section the plugin no longer composes', () => {
   }
 });
 
-test('the manifests and the readme read 0.27.27', () => {
-  assert.equal(JSON.parse(read('plugins/kinitro/.claude-plugin/plugin.json')).version, '0.27.27');
+test('the manifests and the readme read 0.27.28', () => {
+  assert.equal(JSON.parse(read('plugins/kinitro/.claude-plugin/plugin.json')).version, '0.27.28');
   const mp = JSON.parse(read('.claude-plugin/marketplace.json'));
-  assert.ok(JSON.stringify(mp).includes('"version":"0.27.27"'));
-  assert.ok(read('CHANGELOG.md').includes('## 0.27.27 ('));
+  assert.ok(JSON.stringify(mp).includes('"version":"0.27.28"'));
+  assert.ok(read('CHANGELOG.md').includes('## 0.27.28 ('));
 });

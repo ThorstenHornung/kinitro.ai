@@ -2,6 +2,12 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.27.28 (23.12.2026)
+- THE DATE LINE FINDS `Domain Watch` (item #6313). The domain notes document is the one named exactly `Domain Watch` directly under the bound domain node, else the one named `Daily Notes`. The line names the document it found: `... · Domain Watch updated: <yyyy-mm-dd hh:mm> (<n> days ago)` (or `Daily Notes updated: ...`; `<name>: no stamp` without the stamp line). Neither: `... · Domain notes: not found`. Still at most one read per prompt: one `list-nodes` pass for both names, then `load-node-content` of the one document.
+- THE STAMP is read from the first line that starts with `Updated:` (before: the first non-blank line). Bold markdown and text after the agent's name (`Updated: 2026-12-23 02:20 by Architect (In flight only)`) are accepted.
+- The cache entry carries the name found; an entry written by 0.27.27 or earlier is read again.
+- Tests: `daily-notes-line.test.ts` (TC-6313-11 to 14 new; 02, 03, 05, 07 and the pure parts follow the new names).
+
 ## 0.27.27 (22.12.2026)
 - A TEST ACCOUNT CONNECTOR WORKS IN A PROD SESSION (item 4.2.1-6773). A development job keeps its register on Prod and authors and checks on Test; until now every call to the Test connector was refused with "kinitro.ai Prod is active in this session.". Such a call now passes untouched: the plugin adds no session key, so Test asks for its own `open-domain`. Unchanged: the plugin's own Test server stays refused in a Prod session, and a Test session is refused every Prod tool. A session key that appears in a prompt or an answer is replaced before the turn is mirrored.
 - Tests: `environment.test.ts` and `connector-adoption.test.ts` (the call passes, the held Prod key is never added to it; the tool descriptions follow the same rule), `mirror-switch.test.ts` (no key in the mirrored chat).
