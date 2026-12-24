@@ -139,6 +139,50 @@
       }
     ]
   },
+  "claimNotFound": {
+    "status": "ok",
+    "results": [
+      {
+        "messageId": "6f1c2b9e-8a41-4f0d-9c3a-2d7e5b10a001",
+        "state": "not_found",
+        "granted": false
+      }
+    ]
+  },
+  "claimExpired": {
+    "status": "ok",
+    "results": [
+      {
+        "messageId": "6f1c2b9e-8a41-4f0d-9c3a-2d7e5b10a001",
+        "state": "expired",
+        "granted": false
+      }
+    ]
+  },
+  "claimPickedUp": {
+    "status": "ok",
+    "results": [
+      {
+        "messageId": "6f1c2b9e-8a41-4f0d-9c3a-2d7e5b10a001",
+        "state": "picked_up",
+        "granted": false,
+        "session": "7c1d9a2e",
+        "pickedUpAt": "2026-12-24T08:00:30.0000000Z"
+      }
+    ]
+  },
+  "claimRepeat": {
+    "status": "ok",
+    "results": [
+      {
+        "messageId": "6f1c2b9e-8a41-4f0d-9c3a-2d7e5b10a001",
+        "state": "picked_up",
+        "granted": true,
+        "session": "1a2b3c4d",
+        "pickedUpAt": "2026-12-24T08:00:30.0000000Z"
+      }
+    ]
+  },
   "argumentInvalid": {
     "status": "error",
     "error": "argument_invalid",

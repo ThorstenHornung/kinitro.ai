@@ -2763,9 +2763,10 @@ const CONFIRM_BUDGET_MS = 2000    // a prompt waits at most this long for the an
 const CONFIRMS_MAX = 200, RELEASED_MAX = 5, WAKE_CONFIRMS_MAX = 20
 let noClaims = false
 const wakeConfirms = new Map<string, Promise<string[]>>()   // one confirm per wake (prompt hook or resolved submit, whichever comes first); the value: the ids answered `taken`
-/** Pure: the refusal of a server without message pickup. It knows no `claims` argument (argument_unknown) and no action `pickup` (argument_invalid). */
+/** Pure: the refusal of a server without message pickup. Its argument gate checks the keys in order: a fetch is refused on `claims` (argument_unknown),
+ *  a pickup call on the value of `action` (argument_invalid), else on `op` or `messageIds` (argument_unknown). Nothing else is such a refusal. */
 export function refusedByOlderServer(a: any): boolean {
-  return a?.status === 'error' && (a.error === 'argument_invalid' || a.error === 'argument_unknown') && ['claims', 'action', 'op'].includes(a.field)
+  return a?.status === 'error' && ((a.error === 'argument_invalid' && a.field === 'action') || (a.error === 'argument_unknown' && ['claims', 'op', 'messageIds'].includes(a.field)))
 }
 const messageIdOf = (m: any): string | undefined => (typeof m?.messageId === 'string' && m.messageId ? m.messageId.toLowerCase() : rowIdOf(m))
 const jobIds = (msgs: InMsg[]): string[] => msgs.filter((m) => m.job && m.id).map((m) => m.id!)

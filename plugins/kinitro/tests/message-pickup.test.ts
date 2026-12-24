@@ -7,8 +7,9 @@ import { CONTRACT_TEXT } from './fixtures/item6744-pickup-contract'
 // Item 4.2.1-6744 (plugin 0.27.29): one session of a seat takes a message. The fetch says claims:true and also gets `open` (the messages
 // still waiting); a wake claims before it is submitted, renews while it waits, confirms when its turn starts and releases when it does not.
 // The fake server below answers with the shapes of fixtures/item6744-pickup-contract.json, the wire contract the server tests share.
-// Each test runs a fresh plugin: two tests that share a server are two sessions (two machines) of one seat, in that order.
-const CONTRACT_SHA256 = '21b87be80508be4483c79bc57c98cd13f1f6d70134ae93a50a9a92e5a6b9a2f8'
+// Each test runs a fresh plugin. Two sessions (two machines) of one seat are two tests against one server state: the first leaves it, the
+// second builds it itself with the same builder, so each runs alone.
+const CONTRACT_SHA256 = '2b90a2b27b570324b3267b62313f56798cd6ca317f9b34cc3cf832a571e74ec8'
 const contract = JSON.parse(CONTRACT_TEXT)
 const sha256 = async (t: string) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)))).map((b) => b.toString(16).padStart(2, '0')).join('')
 
@@ -17,20 +18,20 @@ const done = { reason: 'answer', durationMs: 1, isAborted: false } as const
 const G = (n: number) => `6f1c2b9e-8a41-4f0d-9c3a-${String(n).padStart(12, '0')}`
 const ticks = (ms: number) => ((BigInt(Math.floor(ms)) + 62135596800000n) * 10000n).toString()
 
-type Job = { status: 'waiting' | 'claimed' | 'picked_up'; session?: string; claimedAt?: number }
+type Job = { status: 'waiting' | 'claimed' | 'picked_up' | 'expired'; session?: string; claimedAt?: number }
 type Row = { id: string; at: number; kind: string; sender: string; text: string; job?: Job }
 
 // one seat's chapter and its pickup jobs, as the server keeps them
 const seat = () => {
   const s = {
-    rows: [] as Row[], ops: [] as string[], fetches: [] as any[], wakes: 0, n: 0,
+    rows: [] as Row[], ops: [] as string[], fetches: [] as any[], n: 0,
     now: () => Date.now(),
     old: false,             // a server before this item: no `claims`, no action `pickup`
     noPickup: false,        // takes `claims`, refuses the action `pickup` with argument_invalid
     failClaims: 0, failConfirms: 0, failFetches: 0, hangConfirms: 0,
     beforeConfirm: undefined as undefined | (() => void),
     stale: undefined as undefined | any,   // the answer one claims fetch gets instead: the state read before another session's claim
-    beforeClaim: undefined as undefined | any,   // that state, taken by the first session of a two-session case
+    claimAs: undefined as undefined | string,   // every claim answers this entry of the contract file
     add(text: string, o: { at?: number; kind?: string; sender?: string; job?: Job | null } = {}) {
       const id = G(++s.n)
       s.rows.push({ id, at: o.at ?? Date.now() + s.n, kind: o.kind ?? 'user', sender: o.sender ?? 'Manager', text, ...(o.job === null ? {} : { job: o.job ?? { status: 'waiting' } }) })
@@ -40,7 +41,10 @@ const seat = () => {
     lapse(j: Job) { if (j.status === 'claimed' && s.now() - j.claimedAt! >= LEASE_MS) { j.status = 'waiting'; delete j.session; delete j.claimedAt } },
     entry(shape: string, id: string, over: Record<string, unknown> = {}) { return { ...contract[shape].results[0], messageId: id, ...over } },
     claim(sid: string, id: string): any {
-      const j = s.rows.find((r) => r.id === id)?.job
+      if (s.claimAs) return s.entry(s.claimAs, id)
+      const row = s.rows.find((r) => r.id === id)
+      if (!row) return s.entry('claimNotFound', id)
+      const j = row.job
       if (!j) return s.entry('notTracked', id)
       s.lapse(j)
       if (j.status === 'waiting' || (j.status === 'claimed' && j.session === sid)) {
@@ -48,19 +52,23 @@ const seat = () => {
         j.status = 'claimed'; j.session = sid; j.claimedAt = s.now()
         return s.entry(renewal ? 'claimRenewal' : 'claimGranted', id, { session: sid })
       }
-      return s.entry('claimTaken', id, { session: j.session, state: j.status, granted: j.status === 'picked_up' && j.session === sid })
+      if (j.status === 'expired') return s.entry('claimExpired', id)
+      if (j.status === 'picked_up') return s.entry(j.session === sid ? 'claimRepeat' : 'claimPickedUp', id, { session: j.session })
+      return s.entry('claimTaken', id, { session: j.session })
     },
     confirm(sid: string, id: string): any {
       const j = s.rows.find((r) => r.id === id)?.job
       if (!j) return s.entry('notTracked', id)
       s.lapse(j)
       if (j.status !== 'waiting' && j.session !== sid) return s.entry('confirmTaken', id, { session: j.session })
-      j.status = 'picked_up'; j.session = sid
+      j.status = 'picked_up'; j.session = sid; delete j.claimedAt
       return s.entry('confirm', id, { session: sid })
     },
     release(sid: string, id: string): any {
       const j = s.rows.find((r) => r.id === id)?.job
-      if (j && j.status === 'claimed' && j.session === sid) { j.status = 'waiting'; delete j.session; delete j.claimedAt }
+      if (!j) return s.entry(s.rows.some((r) => r.id === id) ? 'notTracked' : 'claimNotFound', id)
+      if (j.status !== 'claimed' || j.session !== sid) return s.entry('release', id, { state: j.status, granted: false })
+      j.status = 'waiting'; delete j.session; delete j.claimedAt
       return s.entry('release', id)
     },
     wire(r: Row, sid: string, claims: boolean) {
@@ -110,6 +118,19 @@ const seat = () => {
 }
 type Seat = ReturnType<typeof seat>
 
+// The two two-session states. `…Start` is what the first session finds, `…AfterA` what it leaves; the second session starts from the latter.
+const raceStart = () => { const s = seat(); s.add('please look at item 6744'); return s }
+const raceAfterA = () => {
+  const s = raceStart()
+  s.stale = s.view({ sessionId: 'S-B', claims: true, cursor: `${ticks(Date.now() - HOUR)}|x` })   // B fetched before A claimed
+  s.rows[0]!.job = { status: 'picked_up', session: 'S-A' }
+  s.ops.push('claim S-A', 'confirm S-A')
+  return s
+}
+const rejectedStart = () => { const s = seat(); s.add('the submit is refused'); return s }
+const rejectedAfterA = () => { const s = rejectedStart(); s.ops.push('claim S-A', 'release S-A'); return s }
+const stateOfSeat = (s: Seat) => ({ job: s.job(G(1)), ops: s.ops })
+
 // one plugin session on the seat, with its own machine (files, home)
 const mk = (on: any, server: Seat, sid: string) => {
   const prompts: any[] = []
@@ -155,40 +176,45 @@ describe('message pickup (item 4.2.1-6744)', () => {
     expect(await sha256(CONTRACT_TEXT)).toBe(CONTRACT_SHA256)
     expect(refusedByOlderServer(contract.argumentInvalid)).toBe(true)
     expect(refusedByOlderServer(contract.argumentUnknown)).toBe(true)
-    expect(refusedByOlderServer({ status: 'error', error: 'argument_invalid', field: 'cursor' })).toBe(false)
+    const refusal = (error: string, field: string) => refusedByOlderServer({ status: 'error', error, field })
+    expect(refusal('argument_invalid', 'op')).toBe(false)
+    expect(refusal('argument_invalid', 'claims')).toBe(false)
+    expect(refusal('argument_invalid', 'messageIds')).toBe(false)
+    expect(refusal('argument_invalid', 'cursor')).toBe(false)
+    expect(refusal('argument_unknown', 'action')).toBe(false)
+    expect(refusal('argument_unknown', 'op')).toBe(true)
+    expect(refusal('argument_unknown', 'messageIds')).toBe(true)
     expect(refusedByOlderServer(contract.claimTaken)).toBe(false)
+    // no member is null, and no pickup answer or fetch member names a client
+    const walk = (v: any) => { expect(v).not.toBeNull(); if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { expect(k).not.toBe('client'); walk(x) } }
+    walk(contract)
   })
 
   // ---- TC-6744-14: two sessions of one seat, one message -----------------------------------------------------
-  const race = seat()
-  race.add('please look at item 6744')
-
   test('TC-6744-14 two sessions, one message, session A: claims before its wake, wakes once and confirms once', async ($, on) => {
-    const a = mk(on, race, 'S-A')
-    race.beforeClaim = race.view({ sessionId: 'S-B', claims: true, cursor: `${ticks(Date.now() - HOUR)}|x` })
+    const server = raceStart()
+    const a = mk(on, server, 'S-A')
     await start($)
     await a.rounds(1)
-    race.wakes += a.wakes().length
     expect(a.wakes()).toHaveLength(1)
     expect(a.wakes()[0].text).toContain('please look at item 6744')
     expect(a.sub.opsAtSubmit).toEqual(['claim S-A'])   // claimed before the prompt is submitted
     await $.turn.complete({ ...done, turnId: 'a1', answer: 'ok' } as any)
     await a.rounds(3)
     expect(a.wakes()).toHaveLength(1)
-    expect(race.count('confirm')).toBe(1)
-    expect(race.job(G(1))).toMatchObject({ status: 'picked_up', session: 'S-A' })
+    expect(server.count('confirm')).toBe(1)
+    expect(stateOfSeat(server)).toEqual(stateOfSeat(raceAfterA()))   // what session B starts from
   })
 
   test('TC-6744-14 two sessions, one message, session B: it fetched while the message was free, its claim is refused, no wake', async ($, on) => {
-    expect(race.wakes).toBe(1)   // session A ran first
-    const b = mk(on, race, 'S-B')
-    race.stale = race.beforeClaim   // both fetched before either claimed
-    expect(race.stale.messages[0].pickup.state).toBe('waiting')
+    const server = raceAfterA()
+    const b = mk(on, server, 'S-B')
+    expect(server.stale.messages[0].pickup.state).toBe('waiting')   // both fetched before either claimed
     await start($)
     await b.rounds(4)
-    expect(race.wakes + b.wakes().length).toBe(1)   // one wake in total
-    expect(race.ops.filter((o) => o === 'claim S-B')).toHaveLength(1)
-    expect(race.count('confirm')).toBe(1)   // one confirm in total
+    expect(b.wakes()).toHaveLength(0)
+    expect(server.ops.filter((o) => o === 'claim S-B')).toHaveLength(1)
+    expect(server.count('confirm')).toBe(1)   // session A's only
     expect(b.inbox().messages).toHaveLength(0)   // the refused message left the inbox file
   })
 
@@ -226,6 +252,31 @@ describe('message pickup (item 4.2.1-6744)', () => {
     expect(s.wakes()).toHaveLength(1)
     expect(s.wakes()[0].text).toContain('taken by a session that ended')
     expect(server.job(id)).toMatchObject({ status: 'picked_up', session: 'S-B' })
+  })
+
+  for (const shape of ['claimNotFound', 'claimExpired', 'claimPickedUp']) {
+    test(`TC-6744-14 a claim answered ${shape}: no wake, and the message leaves the inbox file`, async ($, on) => {
+      const server = seat()
+      server.add('not for this session')
+      server.claimAs = shape
+      const s = mk(on, server, 'S-A')
+      await start($)
+      await s.rounds(3)
+      expect(server.count('claim')).toBeGreaterThanOrEqual(1)
+      expect(s.sub.calls).toBe(0)
+      expect(s.inbox().messages).toHaveLength(0)
+    })
+  }
+
+  test('TC-6744-14 a claim answered claimRepeat (this session picked it up before) wakes', async ($, on) => {
+    const server = seat()
+    server.add('a repeat inside one session')
+    server.claimAs = 'claimRepeat'
+    const s = mk(on, server, 'S-A')
+    await start($)
+    await s.rounds(1)
+    expect(s.wakes()).toHaveLength(1)
+    expect(s.wakes()[0].text).toContain('a repeat inside one session')
   })
 
   // ---- TC-6744-15: the claim lives as long as the wake waits ----------------------------------------------------
@@ -279,27 +330,24 @@ describe('message pickup (item 4.2.1-6744)', () => {
     expect(server.count('confirm')).toBe(1)
   })
 
-  const rejected = seat()
-  rejected.add('the submit is refused')
-
   test('TC-6744-15 a rejected submit, session A: the claim is released', async ($, on) => {
-    const s = mk(on, rejected, 'S-A')
+    const server = rejectedStart()
+    const s = mk(on, server, 'S-A')
     s.sub.mode = 'reject'
     await start($)
     await s.rounds(1)
-    expect(rejected.ops).toEqual(['claim S-A', 'release S-A'])
-    expect(rejected.job(G(1)).status).toBe('waiting')
     expect(s.wakes()).toHaveLength(0)
+    expect(stateOfSeat(server)).toEqual(stateOfSeat(rejectedAfterA()))   // released: waiting again; what session B starts from
   })
 
   test('TC-6744-15 a rejected submit, session B: the other session wakes for the released message', async ($, on) => {
-    expect(rejected.ops).toContain('release S-A')   // session A ran first
-    const s = mk(on, rejected, 'S-B')
+    const server = rejectedAfterA()
+    const s = mk(on, server, 'S-B')
     await start($)
     await s.rounds(1)
     expect(s.wakes()).toHaveLength(1)
     expect(s.wakes()[0].text).toContain('the submit is refused')
-    expect(rejected.job(G(1))).toMatchObject({ status: 'picked_up', session: 'S-B' })
+    expect(server.job(G(1))).toMatchObject({ status: 'picked_up', session: 'S-B' })
   })
 
   // the submit of a wake hangs past 15 minutes: released
