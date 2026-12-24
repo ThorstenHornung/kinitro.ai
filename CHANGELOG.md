@@ -2,6 +2,13 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.27.29 (24.12.2026)
+- ONE SESSION OF A SEAT TAKES A MESSAGE, AND THE SENDER CAN SEE IT (item #6744). The inbox fetch sends `claims:true` to `mirror-messaging` and reads each message's `messageId` and pickup state, plus `open`: the messages still waiting, however old. A message another session has claimed, or that is picked up, expired or cancelled, is not taken into the inbox. A waiting message is never dropped as old or as already answered.
+- BEFORE A WAKE THE SESSION CLAIMS its messages (action `pickup`, `op` `claim`); only the messages it got go into the wake, and with none left nothing is submitted. While the wake waits behind a running turn the claim is renewed every minute. The turn start confirms (the wake's prompt hook, or the resolved submit, whichever comes first), so `message-status` answers `picked_up`. A wake that is refused by the host, or hangs for 15 minutes, releases its claim. A released wake that starts after all is told which of its messages are already handled, here or by another session.
+- A TYPED PROMPT that shows new messages confirms them at once, waiting at most 2 seconds; a message another session holds is not shown. A confirm that fails is kept in the inbox file and sent again in the next round.
+- OLDER SERVER: a server that refuses `claims` or `pickup` (`argument_unknown` or `argument_invalid`) is read as before (0.27.28) until the next bind.
+- Tests: new `message-pickup.test.ts` with the wire contract `tests/fixtures/item6744-pickup-contract.json` (`.ts` copy for the plugin test, kept equal by `tests/pickup-contract.test.mjs`).
+
 ## 0.27.28 (23.12.2026)
 - THE DATE LINE FINDS `Domain Watch` (item #6313). The domain notes document is the one named exactly `Domain Watch` directly under the bound domain node, else the one named `Daily Notes`. The line names the document it found: `... · Domain Watch updated: <yyyy-mm-dd hh:mm> (<n> days ago)` (or `Daily Notes updated: ...`; `<name>: no stamp` without the stamp line). Neither: `... · Domain notes: not found`. Still at most one read per prompt: one `list-nodes` pass for both names, then `load-node-content` of the one document.
 - THE STAMP is read from the first line that starts with `Updated:` (before: the first non-blank line). Bold markdown and text after the agent's name (`Updated: 2026-12-23 02:20 by Architect (In flight only)`) are accepted.

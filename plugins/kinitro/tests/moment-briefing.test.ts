@@ -49,7 +49,7 @@ describe('moment texts per hook (0.27.25)', () => {
     const iTurn = c.indexOf('TURN-TEXT of the seat')
     expect(iStart).toBeGreaterThan(0)   // the entry is exactly the server's text, not wrapped, not headed, not cut
     expect(iTurn).toBeGreaterThan(iStart)
-    expect(c[0]).toMatch(/^\[kinitro 0\.27\.28\] /)   // the marker entry stays first
+    expect(c[0]).toMatch(/^\[kinitro 0\.27\.29\] /)   // the marker entry stays first
   })
 
   test('TC-6166-02 EveryPromptAsksTurn: every prompt asks get-briefing for the turn moment, and its text is the last entry of that prompt', async ($, on) => {
