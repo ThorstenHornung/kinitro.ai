@@ -52,7 +52,7 @@ describe('date line with the domain notes stamp (0.27.26, 0.27.28)', () => {
     await probe($, 'reload')
     await submit($, turns)
     const c = ctx[0]!
-    expect(c[0]!.split('\n')[0]).toMatch(/^\[kinitro 0\.27\.28\] /)   // the marker stays the first line
+    expect(c[0]!.split('\n')[0]).toMatch(/^\[kinitro 0\.27\.29\] /)   // the marker stays the first line
     expect(c[0]!.split('\n')[1]).toBe(`Today: 2026-12-18 (Friday, local time) · Daily Notes updated: ${stampOf(NOW - 3 * DAY, '07:45')} (3 days ago)`)
     expect(lineOf(c).length).toBe(1)
     const list = w.sent.find((s) => s.verb === 'list-nodes')!
