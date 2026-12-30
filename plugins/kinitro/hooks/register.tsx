@@ -74,7 +74,7 @@ export const LOST_LINE = "kinitro: connection to your seat is lost, messages are
 const MAX_TEXT = 50000     // chars per prompt / answer sent to the chat
 const RETRY_MS = 20000     // retry a failed briefing load at most this often
 const LOG_FILE = `${F.replace(/^\./, '')}.log`
-const VERSION = '0.27.29'
+const VERSION = '0.27.30'
 // update notice (PO 2026-10-16): at the first prompt, compare with the published marketplace.json on the download page
 const UPDATE_BASE = VARIANT.downloadBase   // the download page; the environment variable KINITRO_AI_DOWNLOAD_BASE overrides it
 const UPDATE_TIMEOUT_MS = 2500
@@ -4224,7 +4224,7 @@ async function switchEnv($: any, env: Env): Promise<string> {
 export const register: Register = (on, opts) => {
   options = (opts ?? {}) as Record<string, unknown>   // 0.25.0: the userConfig values (signInPath, email)
   // 0.26.0 (item 4.2.1-4672 P5): one plugin serves Prod and Test. The build no longer switches itself off; the session's environment
-  // (envNow) decides which own server and which connector the hooks use, and the calls to the other environment's tools are refused.
+  // (envNow) decides which own server and which connector the hooks use; calls to the other environment's tools pass untouched (0.27.30).
   on('session.start', async ($, e, next) => {
     startP = startSession($, { isInteractive: e.isInteractive, surface: e.surface })
     try { await startP } finally { startP = undefined }
@@ -4262,12 +4262,11 @@ export const register: Register = (on, opts) => {
     const authVerb = verb === 'authenticate' || verb === 'complete_authentication'
     if (!verb) return next(e)
     if (await dormantNow($)) return next(e)   // 0.24.3: a headless session holds no key and adds nothing; the call passes through
-    // 0.26.0 (P5): the tools of the inactive environment (own server or connector) are refused, so no key of one environment goes to the other
     const env = await envNow($)
     const callEnv: Env = isOwn ? (flavour === 'device-test' ? 'TEST' : 'PROD') : (/test/i.test(connPrefix) ? 'TEST' : 'PROD')
-    // 0.27.27 (item 4.2.1-6773): in a Prod session a Test ACCOUNT CONNECTOR passes untouched, so a development job can work on Test while its
-    // register stays on Prod. No key is added: Test asks for its own open-domain. The other direction stays refused: a Test session never reaches Prod.
-    if (callEnv !== env) return authVerb || (env === 'PROD' && !isOwn) ? next(e) : { deny: `kinitro.ai ${envName(env)} is active in this session.` }
+    // 0.27.30 (item 4.2.1-6773, PO 29.12.2026: no environment block): a call to the other environment passes untouched, in both directions. This session's
+    // key is never added to it; the other environment asks for its own open-domain.
+    if (callEnv !== env) return next(e)
     let adopted = false
     if (!isOwn) {
       const conn = await kinitroTools($)
@@ -4524,10 +4523,9 @@ export const register: Register = (on, opts) => {
     if (await inertNow($)) return next(e)
     const tool = String(e.tool), env = await envNow($)
     const NOT_USED = { description: 'Not used in this session.', isDeferred: true }
-    // a connector: only a Prod connector in a Test session is refused, so only that one is hidden (0.27.27, item 4.2.1-6773; same rule as tool.call)
-    if (!OWN_RX.test(tool)) return env === 'PROD' || /test/i.test(CONNECTOR_RX.exec(tool)?.[0] ?? '') ? next(e) : NOT_USED
+    if (!OWN_RX.test(tool)) return next(e)   // 0.27.30 (item 4.2.1-6773): a connector is never hidden, whatever its environment (same rule as tool.call)
     const flavour = DEVICE_TEST_RX.test(tool) ? 'device-test' : 'bundled'
-    if ((flavour === 'device-test' ? 'TEST' : 'PROD') !== env) return NOT_USED
+    if ((flavour === 'device-test' ? 'TEST' : 'PROD') !== env) return next(e)
     if ((await coworkNow($)) || (flavour !== 'bundled') === ((await pathNow($)) === 'device')) return next(e)
     return NOT_USED
   })

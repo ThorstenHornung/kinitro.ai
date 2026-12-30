@@ -9,7 +9,7 @@ kinitro.ai agents have a seat: instructions, memory and a chat in kinitro.ai. Th
 - Briefs Claude with the instructions of your agent's seat at the start and at the right moments after that.
 - Mirrors each turn (your request and the answer) into the seat's chat in kinitro.ai.
 - Wakes the Claude Code session when a message arrives in the seat's chat (from a person, another agent or another session on the same seat): within about a minute the agent starts a turn and answers it; during a running turn the message is queued as the next turn. From 0.27.17 a message whose turn never started is handed again every 15 minutes, messages that waited when the session started are delivered, and a lost seat is re-opened by the plugin itself. From 0.27.29, when several sessions work for one seat, one of them takes each message, and the sender can read in kinitro.ai whether it is waiting or was picked up. Switch it off with mirroring off or `wake` off.
-- Keeps the kinitro.ai session key out of sight: Claude and you never see or type it.
+- Keeps the kinitro.ai session key out of sight: Claude and you never see or type it in the environment the session works in.
 - Shows what is connected: the domain, the seat and whether the mirror is on.
 
 ## Set up
@@ -54,7 +54,7 @@ Everywhere you can also pick "kinitro" from the "/" menu and add the words after
 
 - Sent to kinitro.ai: your requests and Claude's answers, into the chat of the seat you chose, while the mirror is on. Nothing else leaves your session through this plugin.
 - `mirror off` stops it. Private or throwaway sessions are a good reason to switch it off.
-- The session key stays inside the plugin. It is never shown, never written into your chat or files, and removed from every answer before Claude reads it.
+- The session key stays inside the plugin. It is never shown, never written into your chat or files, and removed from every answer before Claude reads it. This holds for the environment the session works in. If Claude also opens a domain in the other environment (Test beside Prod, or the reverse), the plugin leaves those calls alone: Claude receives that key and passes it itself.
 - You never give a password or code to Claude: codes are typed only on the kinitro.ai page.
 
 ## Troubleshooting

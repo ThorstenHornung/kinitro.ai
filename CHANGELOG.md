@@ -2,6 +2,9 @@
 
 All notable changes to the `kinitro` plugin (called `kinitro-ai` up to 0.26.0; the marketplace is still `kinitro-ai`) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.27.30 (29.12.2026)
+- NO ENVIRONMENT BLOCK. One session can work on Prod and on Test. A call to the other environment, by a connector or by an own server, passes untouched in both directions and its tools are described as they are; before, a Test session was refused every Prod tool and a Prod session its own Test server ("kinitro.ai ... is active in this session."). The key of the active connection is never added to such a call: the other environment asks for its own `open-domain`. Briefing, mirror and wake stay with the active environment.
+
 ## 0.27.29 (24.12.2026)
 - ONE SESSION OF A SEAT TAKES A MESSAGE, AND THE SENDER CAN SEE IT (item #6744). The inbox fetch sends `claims:true` to `mirror-messaging` and reads each message's `messageId` and pickup state, plus `open`: the messages still waiting, however old. A message another session has claimed, or that is picked up, expired or cancelled, is not taken into the inbox. A waiting message is never dropped as old or as already answered.
 - BEFORE A WAKE THE SESSION CLAIMS its messages (action `pickup`, `op` `claim`); only the messages it got go into the wake, and with none left nothing is submitted. While the wake waits behind a running turn the claim is renewed every minute. The turn start confirms (the wake's prompt hook, or the resolved submit, whichever comes first), so `message-status` answers `picked_up`. A wake that is refused by the host, or hangs for 15 minutes, releases its claim. A released wake that starts after all is told which of its messages are already handled, here or by another session.
